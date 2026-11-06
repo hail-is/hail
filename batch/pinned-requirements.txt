@@ -705,9 +705,9 @@ frozenlist==1.8.0 \
     #   -c batch/../web_common/pinned-requirements.txt
     #   aiohttp
     #   aiosignal
-google-api-core==2.45.0 \
-    --hash=sha256:9dd9d05baaa141d95a09eb99b30922fd8de5e43c2a9531cf4b501d1201339188 \
-    --hash=sha256:d965b90fc29e1f8cd84a6e4af2154fd008dd6d74b5fd322e02c6b858cfcac355
+google-api-core==2.46.0 \
+    --hash=sha256:366e15efcac99677d83dc5f8abc3a533b9e41be771389624e307c44d60819f9b \
+    --hash=sha256:3c2772e27f3712a1df05a788eb2728dd1d84363a02f0aaf8ef27d48efd49afed
     # via
     #   -c batch/../gear/pinned-requirements.txt
     #   google-cloud-core
@@ -721,13 +721,13 @@ google-auth==2.63.3 \
     #   google-api-core
     #   google-cloud-core
     #   google-cloud-storage
-google-cloud-core==2.8.0 \
-    --hash=sha256:365f8e4518ae81c8101b8dea5fc1c32a960badedb8b511f19db2843cbbd285d2 \
-    --hash=sha256:e235b0952f7ffe7b9c71a4cf96b506d9cfb557e22557c412f0df9b7068b5d007
+google-cloud-core==2.9.0 \
+    --hash=sha256:69ae4680e51b1d2aa08352b440b414054640da5320728ac01a7076593d2d4b69 \
+    --hash=sha256:c0aac6c608d7761db02df928ed3db62ccb3cfdcd57aa41e60a641296b3ce241a
     # via google-cloud-storage
-google-cloud-storage==3.17.3 \
-    --hash=sha256:33c18ec306f75c8e7f2e82b560849dd5d33bc5732ca2158531518fdcf8465ab9 \
-    --hash=sha256:521afd82fe5e4b160fa1a884e3dad60fa3b557e9fe2068f2951e4f5b0a5e0603
+google-cloud-storage==3.18.0 \
+    --hash=sha256:995c8becf762b7b97e689f88d847f19c2a68dac61d38d93d10837c944add01f5 \
+    --hash=sha256:db1e3978b83976d63a1185a35ec337961cd71f0588c008cc0ae6afab574a4173
     # via -r batch/requirements.txt
 google-crc32c==1.9.1 \
     --hash=sha256:0064698c7e3610f6ddbe957095891bea4b17cc74a72fa0f080c91938eb823f90 \
@@ -1014,9 +1014,9 @@ numpy==2.5.5 \
     #   -c batch/../hail/python/dev/pinned-requirements.txt
     #   -c batch/../hail/python/pinned-requirements.txt
     #   pandas
-opentelemetry-api==1.46.0 \
-    --hash=sha256:025be7226aaeb4dec00dcfd21d63fd6a71741482a53ebd730e023b5883527f36 \
-    --hash=sha256:1f9654bd32d1f7ec00966009ac5c40a8d800d961ab67d73fb835fccb3e206e21
+opentelemetry-api==1.46.1 \
+    --hash=sha256:070965952c8c5c5fe4784b19c1a413aaa9d4f9e0651bc3cbac4aa8a74888acd9 \
+    --hash=sha256:d1250d198381c8e55dc42239e073a9c413cd4149281419971ab766f9e8e2e4b5
     # via
     #   -c batch/../gear/pinned-requirements.txt
     #   google-api-core
