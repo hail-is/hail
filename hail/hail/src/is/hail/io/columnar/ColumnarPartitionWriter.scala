@@ -24,7 +24,8 @@ import is.hail.types.physical.stypes.interfaces.{
 import is.hail.types.physical.stypes.primitives.{SBooleanValue, SInt64Value}
 import is.hail.types.virtual._
 
-/** Writes a stream of structs to one Parquet data file of the columnar format.
+/** Writes a stream of structs to one Parquet data file of the columnar format. A row group ends
+  * once it buffers [[ColumnarRowGroups.TargetBytes]].
   *
   * The file holds the fields of `schema`. The context is `{root, path}`, where `path` is relative
   * to `root`. The result is the file's relative path, its row count, and the first and last values
@@ -83,6 +84,9 @@ case class ColumnarPartitionWriter(
       val ctx = ctxValue.asBaseStruct
       val root = cb.memoize(ctx.loadField(cb, "root").getOrAssert(cb).asString.loadString(cb))
       val relPath = cb.memoize(ctx.loadField(cb, "path").getOrAssert(cb).asString.loadString(cb))
+      val rowGroups = cb.memoize(
+        Code.newInstance[ColumnarRowGroups, Long](const(ColumnarRowGroups.TargetBytes))
+      )
       val sink = cb.memoize(
         cb.emb.getObject(ColumnarFileSpec(arrowSchema))
           .invoke[FS, String, ColumnarFileSink](
@@ -91,6 +95,7 @@ case class ColumnarPartitionWriter(
             root.concat(const("/")).concat(relPath),
           )
       )
+      cb += rowGroups.invoke[ColumnarFileSink, Unit]("add", sink)
 
       val count = cb.newLocal[Long]("count", 0L)
       val keys =
@@ -102,17 +107,20 @@ case class ColumnarPartitionWriter(
           .getOrFatal(cb, "columnar writer: a row is missing")
           .asBaseStruct
 
+        cb.if_(rowGroups.invoke[Boolean]("checkFull"), cb += rowGroups.invoke[Unit]("endRowGroup"))
+
         cb += sink.invoke[Unit]("startRecord")
         schema.fields.foreach { f =>
           writeField(cb, sink, f.name, f.index, f.typ, row.loadField(cb, f.name))
         }
         cb += sink.invoke[Unit]("endRecord")
+        cb += rowGroups.invoke[Unit]("endRecord")
 
         keys.observe(cb, row, isFirst = count ceq 0L)
         cb.assign(count, count + 1L)
       }
 
-      cb += sink.invoke[Unit]("close")
+      cb += rowGroups.invoke[Unit]("close")
 
       val (distinct, firstKey, lastKey) = keys.finish(cb)
       resultPType.constructFromFields(
