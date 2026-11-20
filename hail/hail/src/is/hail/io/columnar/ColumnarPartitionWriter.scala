@@ -48,8 +48,8 @@ case class ColumnarEntries(
     */
   def fileType: PStruct = PCanonicalStruct(
     true,
-    (TableColumnarWriter.RowIdField -> PInt64(true)) +:
-      (TableColumnarWriter.EntryValidField -> PCanonicalArray(PBoolean(true), true)) +:
+    (RelationalColumnarWriter.RowIdField -> PInt64(true)) +:
+      (RelationalColumnarWriter.EntryValidField -> PCanonicalArray(PBoolean(true), true)) +:
       entryType.fields.map(f => f.name -> PCanonicalArray(f.typ.setRequired(false), true)): _*
   )
 }
@@ -186,7 +186,7 @@ case class ColumnarPartitionWriter(
         cb += sink.invoke[Unit]("endRecord")
         entryRow.foreach { er =>
           val rowId = cb.memoize(
-            row.loadField(cb, TableColumnarWriter.RowIdField).getOrAssert(cb).asLong.value
+            row.loadField(cb, RelationalColumnarWriter.RowIdField).getOrAssert(cb).asLong.value
           )
           er.write(cb, rowId)
         }
@@ -299,10 +299,10 @@ case class ColumnarPartitionWriter(
 
       def write(cb: EmitCodeBuilder, rowId: Value[Long]): Unit = {
         cb += sink.invoke[Unit]("startRecord")
-        field(cb, sink, TableColumnarWriter.RowIdField, 0)(
+        field(cb, sink, RelationalColumnarWriter.RowIdField, 0)(
           cb += sink.invoke[Long, Unit]("addLong", rowId)
         )
-        field(cb, sink, TableColumnarWriter.EntryValidField, 1) {
+        field(cb, sink, RelationalColumnarWriter.EntryValidField, 1) {
           list(cb, sink, columnCount > 0) {
             entries.forEachDefinedOrMissing(cb)(
               (cb, _) =>
