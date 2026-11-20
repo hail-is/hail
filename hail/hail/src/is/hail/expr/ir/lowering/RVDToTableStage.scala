@@ -167,7 +167,7 @@ object TableStageToRVD {
 
     val bcValsSpec = TypedCodecSpec(ctx, bcValsPType, BufferSpec.wireSpec)
     val encodedBcVals =
-      sparkContext.broadcast(bcValsSpec.encodeValue(ctx, bcValsPType, gbPType.loadField(gbAddr, 1)))
+      ctx.backend.broadcast(bcValsSpec.encodeValue(ctx, bcValsPType, gbPType.loadField(gbAddr, 1)))
     val (decodedBcValsPType: PStruct, makeBcDec) =
       bcValsSpec.buildDecoder(ctx, bcValsPType.virtualType)
 
