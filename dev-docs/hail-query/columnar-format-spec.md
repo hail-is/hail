@@ -595,15 +595,16 @@ row group whole.
 This section is informative. It records where Hail 2's implementation falls short
 of this spec. Update it as the gaps close.
 
-Hail 2 has a table writer, `TableColumnarWriter`, and a table reader,
-`TableColumnarReader` (`is.hail.io.columnar`). They are a lowered `TableWriter`
+Hail 2 has a table writer, `TableColumnarWriter`, a matrix table writer,
+`MatrixColumnarWriter`, and a table reader, `TableColumnarReader`
+(`is.hail.io.columnar`). They are a lowered `TableWriter`, a lowered `MatrixWriter`
 and a lowered `TableReader`, so they run on every backend. They are private:
-Python reaches them only through `hail.ir.TableColumnarWriter` and
-`hail.ir.TableColumnarReader`, for tests.
+Python reaches them only through `hail.ir.TableColumnarWriter`,
+`hail.ir.MatrixColumnarWriter` and `hail.ir.TableColumnarReader`, for tests.
 
 ### 7.1 Implemented
 
-For tables, apart from the differences listed in section 7.2.4:
+For tables, apart from the differences listed in section 7.2.3:
 
 - the directory layout, file naming and commit protocol (sections 2 and 2.1);
 - the manifest root for `"kind": "table"` (section 3), including the base64 IPC
@@ -627,7 +628,26 @@ For tables, apart from the differences listed in section 7.2.4:
   reference genome. They are generated with pyarrow alone, and pyarrow
   conformance tests read Hail's output without Hail.
 
-For reading tables, apart from the differences listed in section 7.2.4:
+For writing matrix tables, apart from the differences listed in section 7.2.3,
+all of the above, and:
+
+- the manifest root for `"kind": "matrix_table"` (section 3): `cols`, `entries`
+  with the `dense` layout, and the `col_idx` and `entry_valid` internal fields.
+  The Row ID field's name doesn't collide with an entry field's either, since
+  entry files have it too. `reference_genomes` also lists those of column and
+  entry fields;
+- entry files with the entry validity list (section 4.3), and one column block,
+  whose column file holds every column (sections 4.1.2 and 4.4);
+- row groups (section 4.6.1). A row partition's row file and entry file end each
+  row group together, once the larger of the two buffers 128 MiB, parquet-java's
+  default target size, or before a row whose entries would exceed the leaf cap.
+  A row whose entries alone exceed the leaf cap fails the write. An entry field
+  with a list, set, dict or ndarray inside is counted with an upper bound on its
+  leaf values, so its row groups may end before it reaches the cap;
+- a fixture for a matrix table with missing entries and present entries with
+  missing fields (section 6).
+
+For reading tables, apart from the differences listed in section 7.2.3:
 
 - the manifest root, rejecting another format, version, kind or container, and
   missing or unknown fields (section 3). A directory without `manifest.json` is
@@ -652,15 +672,7 @@ For reading tables, apart from the differences listed in section 7.2.4:
 
 ### 7.2 Gaps
 
-#### 7.2.1 Matrix tables
-
-Not implemented. Nothing writes `"kind": "matrix_table"`: no column files, entry
-files, column blocks, columns or entries file tables, `entry_valid` or `col_idx`
-fields, `cols.distinctly_keyed`, or row-group alignment and leaf cap (section
-4.6.1). Row groups use parquet-java's default target size (128 MiB), which
-section 4.6.1 allows for row files.
-
-#### 7.2.2 Reading
+#### 7.2.1 Reading
 
 Tables are read only through the private reader. `hl.read_table` and
 `TableIR.read` still fail on a directory that has a `manifest.json`. Matrix
@@ -668,37 +680,52 @@ tables are not read, so rejecting the `"long"` layout is not implemented. The
 reader doesn't report partition row counts to the optimizer, so counting a
 table iterates over its row files' footers.
 
-#### 7.2.3 Conformance fixtures
+#### 7.2.2 Conformance fixtures
 
-Section 6 lists fixtures that don't exist yet:
+Section 6 lists a fixture that doesn't exist yet: `binary`. Hail's Python API has
+no binary type, so the fixtures, which Hail's tests write from Python, can't
+include it.
 
-- a matrix table with missing entries and present entries with missing fields;
-- `binary`. Hail's Python API has no binary type, so the fixtures, which Hail's
-  tests write from Python, can't include it.
+Hail 2 can't read matrix tables (section 7.2.1), so its tests don't read the
+matrix table fixture yet. pyarrow tests do.
 
-#### 7.2.4 File tables
+#### 7.2.3 File tables
 
-The writer doesn't follow sections 2, 3 and 4.1 for the rows file table and the
-globals file:
+The writers don't follow sections 2, 3 and 4.1 for the file tables, the globals
+file and the column file. For tables and matrix tables alike:
 
-- it writes the rows file table to `partitions.parquet` at the root of `<path>`,
-  where section 2 has `rows/files-<uuid>.parquet`;
+- the rows file table is written to `partitions.parquet` at the root of
+  `<path>`, where section 2 has `rows/files-<uuid>.parquet`;
 - the JSON root points at it from a top-level `partitions` field, where section
   3 has `rows.files`;
 - its data file field is named `row_file`, where section 4.1.1 has `file`. The
   field's type is the same;
-- it writes the globals file to `globals.parquet`, with no UUID.
+- the globals file is written to `globals.parquet`, with no UUID.
 
-The reader expects the same top-level `partitions` field and the same `row_file`
-field. It takes the paths of both files from the JSON root, so it doesn't depend
-on their names.
+For matrix tables:
 
-`partitions.parquet` and `globals.parquet` are fixed names, so `manifest.json`
-is not the only one (section 2), and a second write to the same `<path>` can
-overwrite files that a committed `manifest.json` references (section 2.1).
+- there is no entries file table. The rows file table has an `entry_files`
+  field, a non-null list of file references with one element per column block,
+  where section 4.1.3 has one row per row partition and column block;
+- there is no columns file table. The column file is written to `cols.parquet`
+  at the root of `<path>`, and the JSON root points at it from `cols.file`,
+  where section 3 has `cols.files`. The number of columns is in `cols.count`,
+  and the column blocks are in `entries.column_blocks`, a list of `{start, end}`
+  ranges of column indices, where section 4.1.2 has both in the columns file
+  table;
+- `cols.distinctly_keyed` is not written.
 
-The writer stamps this output with version `0.1`. A reader that follows this
+The table reader expects the same top-level `partitions` field and the same
+`row_file` field. It takes the paths of the rows file table and the globals file
+from the JSON root, so it doesn't depend on their names.
+
+`partitions.parquet`, `globals.parquet` and `cols.parquet` are fixed names, so
+`manifest.json` is not the only one (section 2), and a second write to the same
+`<path>` can overwrite files that a committed `manifest.json` references
+(section 2.1).
+
+The writers stamp this output with version `0.1`. A reader that follows this
 spec rejects it, because the JSON root has a `partitions` field that section 3
 doesn't list. Hail's reader rejects a table that follows this spec, because its
 JSON root has no `partitions` field. The fixtures and the conformance tests have
-the same four differences as the writer.
+the same differences as the writers.
