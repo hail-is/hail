@@ -7,6 +7,7 @@ format specification (``dev-docs/hail-query/columnar-format-spec.md``).
 import base64
 import re
 import secrets
+import warnings
 from collections.abc import Callable
 from itertools import pairwise
 from typing import Optional
@@ -21,7 +22,7 @@ import hailtop.fs as hfs
 from hail import ir
 from hail.utils import FatalError, HailUserError, new_temp_file
 from hail.utils.java import Env
-from hail.utils.misc import is_committed
+from hail.utils.misc import ColumnarFormatWarning, add_warning_filters, is_committed
 
 from ..columnar_helpers import (
     CUSTOM_REFERENCE_GENOME,
@@ -1077,6 +1078,31 @@ def test_filter_intervals_on_an_interval_read_keeps_its_partitions_as_on_a_nativ
     actual = hl.filter_intervals(read_columnar_intervals(path, intervals), restriction)
     expected = hl.filter_intervals(hl.read_table(native_path, _intervals=intervals), restriction)
     assert partitions(actual) == partitions(expected)
+
+
+def write_columnar_here(ht: hl.Table) -> None:
+    ht.write(new_temp_file(extension='ht'), format='columnar')
+
+
+def write_columnar_there(ht: hl.Table) -> None:
+    ht.write(new_temp_file(extension='ht'), format='columnar')
+
+
+def test_each_place_that_writes_the_columnar_format_warns_once():
+    ht = hl.utils.range_table(1)
+    with warnings.catch_warnings(record=True) as caught:
+        # Only Hail's filters, which pytest's configuration replaces.
+        warnings.resetwarnings()
+        add_warning_filters()
+        for _ in range(2):
+            write_columnar_here(ht)
+            write_columnar_there(ht)
+
+    warned = [(w.filename, w.lineno) for w in caught if issubclass(w.category, ColumnarFormatWarning)]
+    assert warned == [
+        (__file__, write_columnar_here.__code__.co_firstlineno + 1),
+        (__file__, write_columnar_there.__code__.co_firstlineno + 1),
+    ]
 
 
 def test_read_table_reads_a_table_written_in_the_columnar_format():
