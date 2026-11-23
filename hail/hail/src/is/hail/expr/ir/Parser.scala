@@ -861,7 +861,6 @@ object IRParser {
       case "TableCount" => value_ir_TableCount(ctx, env)(it)
       case "TableGetGlobals" => value_ir_TableGetGlobals(ctx, env)(it)
       case "TableCollect" => value_ir_TableCollect(ctx, env)(it)
-      case "TableAggregate" => value_ir_TableAggregate(ctx, env)(it)
       case "TableToValueApply" => value_ir_TableToValueApply(ctx, env)(it)
       case "MatrixToValueApply" => value_ir_MatrixToValueApply(ctx, env)(it)
       case "BlockMatrixToValueApply" => value_ir_BlockMatrixToValueApply(ctx, env)(it)
@@ -1849,14 +1848,6 @@ object IRParser {
   private def value_ir_TableCollect(ctx: ExecuteContext, env: BindingEnv[Type])(it: TokenIterator)
     : StackFrame[IR] =
     table_ir(ctx)(it).map(TableCollect)
-
-  private def value_ir_TableAggregate(ctx: ExecuteContext, env: BindingEnv[Type])(it: TokenIterator)
-    : StackFrame[IR] =
-    for {
-      child <- table_ir(ctx)(it)
-      queryEnv = ChildEnv.tableAggregate(env, 1, FastSeq(child))(snd)
-      query <- ir_value_expr(ctx, queryEnv)(it)
-    } yield TableAggregate(child, query)
 
   private def value_ir_TableToValueApply(
     ctx: ExecuteContext,

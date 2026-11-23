@@ -150,9 +150,9 @@ object ArbitraryIR {
       Some(1 -> (() =>
         for {
           child <- genTable(budget / 2)
-          queryEnv = ChildEnv.tableAggregate(BindingEnv.empty[Type], 1, ArraySeq(child))(snd)
+          queryEnv = ChildEnv.tableMapGlobals(BindingEnv.empty[Type], 1, ArraySeq(child))(snd)
           query <- genIR(t, queryEnv, budget / 2)
-        } yield TableAggregate(child, query)
+        } yield child.aggregate((_, _) => query)
       )),
       Some(1 -> (() =>
         for {
