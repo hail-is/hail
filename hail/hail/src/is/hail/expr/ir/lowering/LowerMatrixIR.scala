@@ -219,7 +219,7 @@ object LowerMatrixIR extends Logging {
         case StreamAggScan(a, name, query) =>
           StreamAggScan(lift(a, extendEnv(env, ir, 0), builder), name, query)
 
-        case _: TableAggregate | _: MatrixAggregate =>
+        case _: MatrixAggregate =>
           ir
 
         case _ =>
