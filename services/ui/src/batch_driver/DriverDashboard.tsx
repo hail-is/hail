@@ -236,10 +236,9 @@ function CompositionBar({ counts, colors }: { counts: Record<string, number>; co
   const [tip, onEnter, onLeave] = useTip();
   const entries = sortedCounts(counts);
   const total = entries.reduce((acc, [, n]) => acc + n, 0);
-  if (total === 0) return <td className={TD_BASE} />;
-  const tipText = entries
-    .map(([k, n]) => `${k}: ${n} (${((n / total) * 100).toFixed(1)}%)`)
-    .join(' · ');
+  const tipText = total === 0
+    ? 'No instances'
+    : entries.map(([k, n]) => `${k}: ${n} (${((n / total) * 100).toFixed(1)}%)`).join(' · ');
   const segments: Segment[] = entries.map(([k, n]) => [n, colors.get(k) ?? COMPOSITION_OVERFLOW_COLOR, k]);
   return (
     <td className={`${TD_BASE} w-44`}>
