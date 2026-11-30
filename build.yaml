@@ -1704,6 +1704,10 @@ steps:
       - merge_code
   - kind: buildImage2
     name: hail_linting_image
+    resources:
+      storage: 20Gi
+      cpu: "2"
+      memory: standard
     contextPath: /io/repo
     dockerFile:
       inline: |
