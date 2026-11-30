@@ -469,9 +469,9 @@ components:
           description: Count of the collection's instances (all states, all versions) by machine type.
           additionalProperties:
             type: integer
-        instances_by_region:
+        instances_by_location:
           type: object
-          description: Count of the collection's instances (all states, all versions) by region.
+          description: Count of the collection's instances (all states, all versions) by location (zone).
           additionalProperties:
             type: integer
 

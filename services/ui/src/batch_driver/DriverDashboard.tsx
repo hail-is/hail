@@ -34,7 +34,7 @@ interface InstCollSummary {
   schedulable_free_cores_mcpu: number;
   schedulable_cores_mcpu: number;
   instances_by_machine_type: Record<string, number>;
-  instances_by_region: Record<string, number>;
+  instances_by_location: Record<string, number>;
 }
 
 interface GlobalStats {
@@ -216,6 +216,21 @@ function CoreUtilBar({ ic }: { ic: InstCollSummary }): JSX.Element {
 const COMPOSITION_PALETTE = ['bg-sky-500', 'bg-amber-400', 'bg-violet-500', 'bg-emerald-500', 'bg-rose-400', 'bg-teal-300'];
 const COMPOSITION_OVERFLOW_COLOR = 'bg-zinc-500';
 
+// GCP zones are '{region}-{letter}' (e.g. 'us-central1-a').
+function regionOfZone(zone: string): string {
+  const parts = zone.split('-');
+  return parts.length === 3 ? parts.slice(0, 2).join('-') : zone;
+}
+
+function countsByRegion(byZone: Record<string, number>): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [zone, n] of Object.entries(byZone)) {
+    const region = regionOfZone(zone);
+    out[region] = (out[region] ?? 0) + n;
+  }
+  return out;
+}
+
 function sortedCounts(counts: Record<string, number>): [string, number][] {
   return Object.entries(counts).sort(([ak, an], [bk, bn]) => bn - an || ak.localeCompare(bk));
 }
@@ -250,13 +265,14 @@ function CompositionBar({ counts, colors }: { counts: Record<string, number>; co
   );
 }
 
-function InstCollRow({ ic, href, showSchedulable, maxInstances, machineTypeColors, regionColors }: {
+function InstCollRow({ ic, href, showSchedulable, maxInstances, machineTypeColors, regionColors, zoneColors }: {
   ic: InstCollSummary;
   href: string;
   showSchedulable: boolean;
   maxInstances: number;
   machineTypeColors: Map<string, string>;
   regionColors: Map<string, string>;
+  zoneColors: Map<string, string>;
 }): JSX.Element {
   return (
     <DataTr>
@@ -284,7 +300,8 @@ function InstCollRow({ ic, href, showSchedulable, maxInstances, machineTypeColor
       <PoolUsageBar ic={ic} maxInstances={maxInstances} />
       <CoreUtilBar ic={ic} />
       <CompositionBar counts={ic.instances_by_machine_type} colors={machineTypeColors} />
-      <CompositionBar counts={ic.instances_by_region} colors={regionColors} />
+      <CompositionBar counts={countsByRegion(ic.instances_by_location)} colors={regionColors} />
+      <CompositionBar counts={ic.instances_by_location} colors={zoneColors} />
     </DataTr>
   );
 }
@@ -298,8 +315,9 @@ function InstCollsTable({ pools, jpim, globalStats, basePath }: {
   const allIcs = [...pools, jpim];
   const maxInstances = Math.max(1, ...allIcs.map((ic) => ic.max_instances));
   const machineTypeColors = compositionColors(allIcs.map((ic) => ic.instances_by_machine_type));
-  const regionColors = compositionColors(allIcs.map((ic) => ic.instances_by_region));
-  const rowProps = { maxInstances, machineTypeColors, regionColors };
+  const regionColors = compositionColors(allIcs.map((ic) => countsByRegion(ic.instances_by_location)));
+  const zoneColors = compositionColors(allIcs.map((ic) => ic.instances_by_location));
+  const rowProps = { maxInstances, machineTypeColors, regionColors, zoneColors };
   return (
     <div className="overflow-x-auto">
       <table className="min-w-[600px] border-collapse">
@@ -312,7 +330,7 @@ function InstCollsTable({ pools, jpim, globalStats, basePath }: {
             <Th />
             <Th colSpan={3}>Schedulable Cores</Th>
             <Th colSpan={2}>Utilization</Th>
-            <Th colSpan={2}>Composition</Th>
+            <Th colSpan={3}>Composition</Th>
           </tr>
           <tr>
             <Th />
@@ -322,7 +340,7 @@ function InstCollsTable({ pools, jpim, globalStats, basePath }: {
             <Th />
             <Th>Free</Th><Th>Total</Th><Th>% Free</Th>
             <Th>Pool Usage</Th><Th>Core Utilization (%)</Th>
-            <Th>Machine Type</Th><Th>Region</Th>
+            <Th>Machine Type</Th><Th>Region</Th><Th>Zone</Th>
           </tr>
         </thead>
         <tbody>
@@ -347,7 +365,7 @@ function InstCollsTable({ pools, jpim, globalStats, basePath }: {
             <FootTd className="text-right tabular-nums">{globalStats.schedulable_free_cores_mcpu / 1000}</FootTd>
             <FootTd className="text-right tabular-nums">{globalStats.schedulable_cores_mcpu / 1000}</FootTd>
             <FootTd className="text-right tabular-nums">{pctFree(globalStats.schedulable_free_cores_mcpu, globalStats.schedulable_cores_mcpu)}</FootTd>
-            <FootTd /><FootTd /><FootTd /><FootTd />
+            <FootTd /><FootTd /><FootTd /><FootTd /><FootTd />
           </tr>
         </tfoot>
       </table>
