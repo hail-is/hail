@@ -421,7 +421,7 @@ components:
         graphql_rate_limit:
           type: object
           nullable: true
-          description: "GitHub GraphQL rate limit after the last GitHub update's PR query; null until the first one."
+          description: "GitHub GraphQL rate limit after the most recent GitHub update's PR query; null before the first update, or if the most recent update had no open PRs to query or GitHub returned no rate limit."
           properties:
             last_update_cost:
               type: integer

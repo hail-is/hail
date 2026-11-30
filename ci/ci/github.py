@@ -1519,8 +1519,7 @@ class WatchedBranch(Code):
             pr_github_data, rate_limit = await _fetch_pr_github_data(
                 gh, self.branch.repo.owner, self.branch.repo.name, list(new_prs.keys())
             )
-            if rate_limit is not None:
-                self.graphql_rate_limit = rate_limit
+            self.graphql_rate_limit = rate_limit
 
             summary = []
             for pr_number, pr_data in pr_github_data.items():
