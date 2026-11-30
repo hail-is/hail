@@ -1,3 +1,4 @@
+import math
 from typing import Any, Dict, List, Optional
 
 import typer
@@ -10,6 +11,13 @@ app = typer.Typer(
     help='Manage billing projects.',
     pretty_exceptions_show_locals=False,
 )
+
+
+def _finite_limit(value: Optional[float]) -> Optional[float]:
+    # JSON encoding turns inf/nan into null, which the server reads as "unlimited".
+    if value is not None and not math.isfinite(value):
+        raise typer.BadParameter(f'expected a finite number, got {value!r}', param_hint='--limit')
+    return value
 
 
 @app.command()
@@ -27,7 +35,7 @@ def create(
     name: str,
     quote: str = typer.Option(..., help='Quote to create the billing project under.'),
     limit: Optional[float] = typer.Option(
-        None, help='Spending limit in dollars. Required unless the quote is INTERNAL.'
+        None, help='Spending limit in dollars. Required unless the quote is INTERNAL.', callback=_finite_limit
     ),
     users: Optional[List[str]] = typer.Option(
         None, '--user', help='Initial users to add (repeatable). Currently requires a global billing manager.'
@@ -110,7 +118,7 @@ def edit(
             updates['limit'] = None
         else:
             try:
-                updates['limit'] = float(limit)
+                updates['limit'] = _finite_limit(float(limit))
             except ValueError as e:
                 raise typer.BadParameter(
                     f'expected a number or "unlimited", got {limit!r}', param_hint='--limit'

@@ -1501,7 +1501,7 @@ class BatchClient:
     async def patch_billing_project(self, project, comment=None, **kwargs):
         if comment is not None:
             kwargs['comment'] = comment
-        resp = await self._patch(f'/api/v1alpha/billing_projects/{project}', json=kwargs)
+        resp = await self._patch(f'/api/v1alpha/billing_projects/{_quote_path_segment(project)}', json=kwargs)
         return await resp.json()
 
     async def change_billing_project_quote(self, project, quote_name, *, acknowledge_history_move: bool, comment=None):
@@ -1509,11 +1509,11 @@ class BatchClient:
         body: dict = {'quote_name': quote_name, 'acknowledge_history_move': acknowledge_history_move}
         if comment is not None:
             body['comment'] = comment
-        resp = await self._post(f'/api/v1alpha/billing_projects/{project}/change_quote', json=body)
+        resp = await self._post(f'/api/v1alpha/billing_projects/{_quote_path_segment(project)}/change_quote', json=body)
         return await resp.json()
 
     async def get_billing_project_events(self, project):
-        resp = await self._get(f'/api/v1alpha/billing_projects/{project}/events')
+        resp = await self._get(f'/api/v1alpha/billing_projects/{_quote_path_segment(project)}/events')
         return await resp.json()
 
     async def list_quotes(self):
