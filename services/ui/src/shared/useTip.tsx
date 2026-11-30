@@ -13,7 +13,7 @@ export function FloatingTip({ tip }: { tip: TipState }): JSX.Element | null {
   if (!tip) return null;
   return (
     <div
-      className="fixed z-50 pointer-events-none bg-zinc-800 text-white text-xs px-2 py-1 rounded shadow whitespace-nowrap"
+      className="fixed z-50 pointer-events-none bg-zinc-800 text-white text-xs px-2 py-1 rounded shadow whitespace-pre"
       style={{ left: tip.x + 12, top: tip.y - 32 }}
     >
       {tip.text}

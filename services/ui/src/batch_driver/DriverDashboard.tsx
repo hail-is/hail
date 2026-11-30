@@ -253,11 +253,11 @@ function CompositionBar({ counts, colors }: { counts: Record<string, number>; co
   const total = entries.reduce((acc, [, n]) => acc + n, 0);
   const tipText = total === 0
     ? 'No instances'
-    : entries.map(([k, n]) => `${k}: ${n} (${((n / total) * 100).toFixed(1)}%)`).join(' · ');
+    : entries.map(([k, n]) => `${k}: ${n} (${((n / total) * 100).toFixed(1)}%)`).join('\n');
   const segments: Segment[] = entries.map(([k, n]) => [n, colors.get(k) ?? COMPOSITION_OVERFLOW_COLOR, k]);
   return (
     <td className={`${TD_BASE} w-44`}>
-      <div onMouseEnter={onEnter(tipText)} onMouseLeave={onLeave}>
+      <div role="img" aria-label={tipText} onMouseEnter={onEnter(tipText)} onMouseLeave={onLeave}>
         <SegmentedBar segments={segments} total={total} />
       </div>
       <FloatingTip tip={tip} />
