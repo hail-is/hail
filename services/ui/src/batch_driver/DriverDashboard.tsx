@@ -33,6 +33,8 @@ interface InstCollSummary {
   max_instances: number;
   schedulable_free_cores_mcpu: number;
   schedulable_cores_mcpu: number;
+  instances_by_machine_type: Record<string, number>;
+  instances_by_location: Record<string, number>;
 }
 
 interface GlobalStats {
@@ -58,6 +60,7 @@ interface InstanceData {
   location: string;
   version: number;
   state: string;
+  machine_type: string;
   free_cores_mcpu: number;
   cores_mcpu: number;
   failed_request_count: number;
@@ -67,7 +70,7 @@ interface InstanceData {
 
 type SortDir = 'asc' | 'desc';
 type InstanceSortCol =
-  | 'name' | 'inst_coll_name' | 'location' | 'version' | 'state'
+  | 'name' | 'inst_coll_name' | 'machine_type' | 'location' | 'version' | 'state'
   | 'free_cores_mcpu' | 'failed_request_count' | 'time_created_ms' | 'age' | 'last_updated_ms';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -210,12 +213,83 @@ function CoreUtilBar({ ic }: { ic: InstCollSummary }): JSX.Element {
   );
 }
 
-function InstCollRow({ ic, href, showSchedulable, maxInstances }: {
+const COMPOSITION_PALETTE = ['bg-sky-500', 'bg-amber-400', 'bg-violet-500', 'bg-emerald-500', 'bg-rose-400', 'bg-teal-300'];
+const COMPOSITION_OVERFLOW_COLOR = 'bg-zinc-500';
+
+// GCP zones are '{region}-{letter}' (e.g. 'us-central1-a').
+function regionOfZone(zone: string): string {
+  const parts = zone.split('-');
+  return parts.length === 3 ? parts.slice(0, 2).join('-') : zone;
+}
+
+function countsByRegion(byZone: Map<string, number>): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const [zone, n] of byZone) {
+    const region = regionOfZone(zone);
+    out.set(region, (out.get(region) ?? 0) + n);
+  }
+  return out;
+}
+
+function sortedCounts(counts: Map<string, number>): [string, number][] {
+  return [...counts].sort(([ak, an], [bk, bn]) => bn - an || ak.localeCompare(bk));
+}
+
+interface Compositions {
+  machineType: Map<string, number>;
+  region: Map<string, number>;
+  zone: Map<string, number>;
+}
+
+function compositionsOf(ic: InstCollSummary): Compositions {
+  const zone = new Map(Object.entries(ic.instances_by_location));
+  return {
+    machineType: new Map(Object.entries(ic.instances_by_machine_type)),
+    region: countsByRegion(zone),
+    zone,
+  };
+}
+
+// Colours are assigned across all collections so a key has the same colour in every row.
+function compositionColors(countsList: Map<string, number>[]): Map<string, string> {
+  const totals = new Map<string, number>();
+  for (const counts of countsList) {
+    for (const [k, n] of counts) totals.set(k, (totals.get(k) ?? 0) + n);
+  }
+  const keys = sortedCounts(totals).map(([k]) => k);
+  return new Map(keys.map((k, i) => [k, COMPOSITION_PALETTE.at(i) ?? COMPOSITION_OVERFLOW_COLOR]));
+}
+
+// The tooltip lists every key wherever the bar is hovered, since a small share (e.g. one instance
+// of a new machine type) can be too narrow to hover on its own.
+function CompositionBar({ counts, colors }: { counts: Map<string, number>; colors: Map<string, string> }): JSX.Element {
+  const [tip, onEnter, onLeave] = useTip();
+  const entries = sortedCounts(counts);
+  const total = entries.reduce((acc, [, n]) => acc + n, 0);
+  const tipText = total === 0
+    ? 'No instances'
+    : entries.map(([k, n]) => `${k}: ${n} (${((n / total) * 100).toFixed(1)}%)`).join('\n');
+  const segments: Segment[] = entries.map(([k, n]) => [n, colors.get(k) ?? COMPOSITION_OVERFLOW_COLOR, k]);
+  return (
+    <td className={`${TD_BASE} w-44`}>
+      <div role="img" aria-label={tipText} onMouseEnter={onEnter(tipText)} onMouseLeave={onLeave}>
+        <SegmentedBar segments={segments} total={total} />
+      </div>
+      <FloatingTip tip={tip} />
+    </td>
+  );
+}
+
+function InstCollRow({ ic, href, showSchedulable, maxInstances, machineTypeColors, regionColors, zoneColors }: {
   ic: InstCollSummary;
   href: string;
   showSchedulable: boolean;
   maxInstances: number;
+  machineTypeColors: Map<string, string>;
+  regionColors: Map<string, string>;
+  zoneColors: Map<string, string>;
 }): JSX.Element {
+  const compositions = compositionsOf(ic);
   return (
     <DataTr>
       <Td><a href={href} className="text-sky-700 hover:underline">{ic.name}</a></Td>
@@ -241,6 +315,9 @@ function InstCollRow({ ic, href, showSchedulable, maxInstances }: {
       )}
       <PoolUsageBar ic={ic} maxInstances={maxInstances} />
       <CoreUtilBar ic={ic} />
+      <CompositionBar counts={compositions.machineType} colors={machineTypeColors} />
+      <CompositionBar counts={compositions.region} colors={regionColors} />
+      <CompositionBar counts={compositions.zone} colors={zoneColors} />
     </DataTr>
   );
 }
@@ -253,6 +330,11 @@ function InstCollsTable({ pools, jpim, globalStats, basePath }: {
 }): JSX.Element {
   const allIcs = [...pools, jpim];
   const maxInstances = Math.max(1, ...allIcs.map((ic) => ic.max_instances));
+  const allCompositions = allIcs.map(compositionsOf);
+  const machineTypeColors = compositionColors(allCompositions.map((c) => c.machineType));
+  const regionColors = compositionColors(allCompositions.map((c) => c.region));
+  const zoneColors = compositionColors(allCompositions.map((c) => c.zone));
+  const rowProps = { maxInstances, machineTypeColors, regionColors, zoneColors };
   return (
     <div className="overflow-x-auto">
       <table className="min-w-[600px] border-collapse">
@@ -265,6 +347,7 @@ function InstCollsTable({ pools, jpim, globalStats, basePath }: {
             <Th />
             <Th colSpan={3}>Schedulable Cores</Th>
             <Th colSpan={2}>Utilization</Th>
+            <Th colSpan={3}>Composition</Th>
           </tr>
           <tr>
             <Th />
@@ -274,13 +357,14 @@ function InstCollsTable({ pools, jpim, globalStats, basePath }: {
             <Th />
             <Th>Free</Th><Th>Total</Th><Th>% Free</Th>
             <Th>Pool Usage</Th><Th>Core Utilization (%)</Th>
+            <Th>Machine Type</Th><Th>Region</Th><Th>Zone</Th>
           </tr>
         </thead>
         <tbody>
           {pools.map((p) => (
-            <InstCollRow key={p.name} ic={p} href={`${basePath}/inst_coll/pool/${p.name}`} showSchedulable maxInstances={maxInstances} />
+            <InstCollRow key={p.name} ic={p} href={`${basePath}/inst_coll/pool/${p.name}`} showSchedulable {...rowProps} />
           ))}
-          <InstCollRow ic={jpim} href={`${basePath}/inst_coll/jpim`} showSchedulable={false} maxInstances={maxInstances} />
+          <InstCollRow ic={jpim} href={`${basePath}/inst_coll/jpim`} showSchedulable={false} {...rowProps} />
         </tbody>
         <tfoot>
           <tr>
@@ -298,7 +382,7 @@ function InstCollsTable({ pools, jpim, globalStats, basePath }: {
             <FootTd className="text-right tabular-nums">{globalStats.schedulable_free_cores_mcpu / 1000}</FootTd>
             <FootTd className="text-right tabular-nums">{globalStats.schedulable_cores_mcpu / 1000}</FootTd>
             <FootTd className="text-right tabular-nums">{pctFree(globalStats.schedulable_free_cores_mcpu, globalStats.schedulable_cores_mcpu)}</FootTd>
-            <FootTd /><FootTd />
+            <FootTd /><FootTd /><FootTd /><FootTd /><FootTd />
           </tr>
         </tfoot>
       </table>
@@ -328,6 +412,7 @@ function InstancesTable({ instances }: { instances: InstanceData[] }): JSX.Eleme
         return (
           i.name.toLowerCase().includes(q) ||
           i.inst_coll_name.toLowerCase().includes(q) ||
+          i.machine_type.toLowerCase().includes(q) ||
           i.location.toLowerCase().includes(q) ||
           i.state.toLowerCase().includes(q)
         );
@@ -340,6 +425,7 @@ function InstancesTable({ instances }: { instances: InstanceData[] }): JSX.Eleme
     switch (sortCol) {
       case 'name': av = a.name; bv = b.name; break;
       case 'inst_coll_name': av = a.inst_coll_name; bv = b.inst_coll_name; break;
+      case 'machine_type': av = a.machine_type; bv = b.machine_type; break;
       case 'location': av = a.location; bv = b.location; break;
       case 'version': av = a.version; bv = b.version; break;
       case 'state': av = a.state; bv = b.state; break;
@@ -361,7 +447,7 @@ function InstancesTable({ instances }: { instances: InstanceData[] }): JSX.Eleme
     <>
       <input
         type="text"
-        placeholder="Filter by name, collection, location, or state…"
+        placeholder="Filter by name, collection, machine type, location, or state…"
         value={filter}
         onChange={(e) => { setFilter(e.target.value); }}
         className="mb-2 px-3 py-1.5 border border-zinc-300 rounded text-sm w-full max-w-md"
@@ -372,6 +458,7 @@ function InstancesTable({ instances }: { instances: InstanceData[] }): JSX.Eleme
             <tr>
               <SortTh col="name" label="Name" {...shProps} />
               <SortTh col="inst_coll_name" label="Instance Collection" {...shProps} />
+              <SortTh col="machine_type" label="Machine Type" {...shProps} />
               <SortTh col="location" label="Location" {...shProps} />
               <SortTh col="version" label="Version" {...shProps} />
               <SortTh col="state" label="State" {...shProps} />
@@ -388,6 +475,7 @@ function InstancesTable({ instances }: { instances: InstanceData[] }): JSX.Eleme
               <DataTr key={inst.name}>
                 <Td>{inst.name}</Td>
                 <Td>{inst.inst_coll_name}</Td>
+                <Td className="font-mono">{inst.machine_type}</Td>
                 <Td>{inst.location}</Td>
                 <TdNum>{inst.version}</TdNum>
                 <Td><span className="inline-flex items-center gap-1"><InstanceStateIcon state={inst.state} />{inst.state}</span></Td>
