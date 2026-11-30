@@ -487,9 +487,29 @@ class BatchClient:
     def list_quotes(self):
         return async_to_blocking(self._async_client.list_quotes())
 
-    def create_quote(self, name, cost_object, authorized_amount, pi_name=None, pm_designee=None, comment=None):
+    def create_quote(
+        self,
+        name,
+        cost_object,
+        authorized_amount,
+        pi_name=None,
+        pm_designee=None,
+        comment=None,
+        *,
+        description=None,
+        quote_number=None,
+    ):
         return async_to_blocking(
-            self._async_client.create_quote(name, cost_object, authorized_amount, pi_name, pm_designee, comment)
+            self._async_client.create_quote(
+                name,
+                cost_object,
+                authorized_amount,
+                pi_name,
+                pm_designee,
+                comment,
+                description=description,
+                quote_number=quote_number,
+            )
         )
 
     def get_quote(self, name):

@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Any, Dict, Optional
 
 import typer
 
@@ -29,6 +29,8 @@ def create(
     authorized_amount: float = typer.Option(..., help='Authorized spending amount in dollars.'),
     pi_name: Optional[str] = typer.Option(None, help='Principal investigator name.'),
     pm_designee: Optional[str] = typer.Option(None, help='Program manager designee.'),
+    description: Optional[str] = typer.Option(None, help='Description of the quote.'),
+    quote_number: Optional[str] = typer.Option(None, help='Quote number.'),
     comment: Optional[str] = typer.Option(None, help='Short comment to record with this event.'),
     output: StructuredFormatOption = StructuredFormat.YAML,
 ):
@@ -36,7 +38,16 @@ def create(
     from hailtop.batch_client.client import BatchClient  # pylint: disable=import-outside-toplevel
 
     with BatchClient('') as client:
-        result = client.create_quote(name, cost_object, authorized_amount, pi_name, pm_designee, comment=comment)
+        result = client.create_quote(
+            name,
+            cost_object,
+            authorized_amount,
+            pi_name,
+            pm_designee,
+            comment=comment,
+            description=description,
+            quote_number=quote_number,
+        )
         print(make_formatter(output.value)(result))
 
 
@@ -57,23 +68,37 @@ def edit(
     authorized_amount: Optional[str] = typer.Option(
         None, help='New authorized amount in dollars. Only the INTERNAL quote may be set to "unlimited".'
     ),
-    pi_name: Optional[str] = typer.Option(None),
-    pm_designee: Optional[str] = typer.Option(None),
+    pi_name: Optional[str] = typer.Option(None, help='New principal investigator name. Pass "" to clear.'),
+    pm_designee: Optional[str] = typer.Option(None, help='New program manager designee. Pass "" to clear.'),
+    description: Optional[str] = typer.Option(None, help='New description. Pass "" to clear.'),
+    quote_number: Optional[str] = typer.Option(None, help='New quote number. Pass "" to clear.'),
     comment: Optional[str] = typer.Option(None, help='Short comment to record with this event.'),
     output: StructuredFormatOption = StructuredFormat.YAML,
 ):
     """Edit fields on quote NAME."""
     from hailtop.batch_client.client import BatchClient  # pylint: disable=import-outside-toplevel
 
-    updates = {}
+    updates: Dict[str, Any] = {}
     if cost_object is not None:
         updates['cost_object'] = cost_object
     if authorized_amount is not None:
-        updates['authorized_amount'] = authorized_amount
-    if pi_name is not None:
-        updates['pi_name'] = pi_name
-    if pm_designee is not None:
-        updates['pm_designee'] = pm_designee
+        if authorized_amount == 'unlimited':
+            updates['authorized_amount'] = None
+        else:
+            try:
+                updates['authorized_amount'] = float(authorized_amount)
+            except ValueError as e:
+                raise typer.BadParameter(
+                    f'expected a number or "unlimited", got {authorized_amount!r}', param_hint='--authorized-amount'
+                ) from e
+    for field, value in (
+        ('pi_name', pi_name),
+        ('pm_designee', pm_designee),
+        ('description', description),
+        ('quote_number', quote_number),
+    ):
+        if value is not None:
+            updates[field] = value or None
 
     if not updates:
         typer.echo('No fields to update.', err=True)
