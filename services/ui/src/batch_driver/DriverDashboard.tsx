@@ -222,32 +222,47 @@ function regionOfZone(zone: string): string {
   return parts.length === 3 ? parts.slice(0, 2).join('-') : zone;
 }
 
-function countsByRegion(byZone: Record<string, number>): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const [zone, n] of Object.entries(byZone)) {
+function countsByRegion(byZone: Map<string, number>): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const [zone, n] of byZone) {
     const region = regionOfZone(zone);
-    out[region] = (out[region] ?? 0) + n;
+    out.set(region, (out.get(region) ?? 0) + n);
   }
   return out;
 }
 
-function sortedCounts(counts: Record<string, number>): [string, number][] {
-  return Object.entries(counts).sort(([ak, an], [bk, bn]) => bn - an || ak.localeCompare(bk));
+function sortedCounts(counts: Map<string, number>): [string, number][] {
+  return [...counts].sort(([ak, an], [bk, bn]) => bn - an || ak.localeCompare(bk));
+}
+
+interface Compositions {
+  machineType: Map<string, number>;
+  region: Map<string, number>;
+  zone: Map<string, number>;
+}
+
+function compositionsOf(ic: InstCollSummary): Compositions {
+  const zone = new Map(Object.entries(ic.instances_by_location));
+  return {
+    machineType: new Map(Object.entries(ic.instances_by_machine_type)),
+    region: countsByRegion(zone),
+    zone,
+  };
 }
 
 // Colours are assigned across all collections so a key has the same colour in every row.
-function compositionColors(countsList: Record<string, number>[]): Map<string, string> {
+function compositionColors(countsList: Map<string, number>[]): Map<string, string> {
   const totals = new Map<string, number>();
   for (const counts of countsList) {
-    for (const [k, n] of Object.entries(counts)) totals.set(k, (totals.get(k) ?? 0) + n);
+    for (const [k, n] of counts) totals.set(k, (totals.get(k) ?? 0) + n);
   }
-  const keys = [...totals].sort(([ak, an], [bk, bn]) => bn - an || ak.localeCompare(bk)).map(([k]) => k);
+  const keys = sortedCounts(totals).map(([k]) => k);
   return new Map(keys.map((k, i) => [k, COMPOSITION_PALETTE.at(i) ?? COMPOSITION_OVERFLOW_COLOR]));
 }
 
 // The tooltip lists every key wherever the bar is hovered, since a small share (e.g. one instance
 // of a new machine type) can be too narrow to hover on its own.
-function CompositionBar({ counts, colors }: { counts: Record<string, number>; colors: Map<string, string> }): JSX.Element {
+function CompositionBar({ counts, colors }: { counts: Map<string, number>; colors: Map<string, string> }): JSX.Element {
   const [tip, onEnter, onLeave] = useTip();
   const entries = sortedCounts(counts);
   const total = entries.reduce((acc, [, n]) => acc + n, 0);
@@ -274,6 +289,7 @@ function InstCollRow({ ic, href, showSchedulable, maxInstances, machineTypeColor
   regionColors: Map<string, string>;
   zoneColors: Map<string, string>;
 }): JSX.Element {
+  const compositions = compositionsOf(ic);
   return (
     <DataTr>
       <Td><a href={href} className="text-sky-700 hover:underline">{ic.name}</a></Td>
@@ -299,9 +315,9 @@ function InstCollRow({ ic, href, showSchedulable, maxInstances, machineTypeColor
       )}
       <PoolUsageBar ic={ic} maxInstances={maxInstances} />
       <CoreUtilBar ic={ic} />
-      <CompositionBar counts={ic.instances_by_machine_type} colors={machineTypeColors} />
-      <CompositionBar counts={countsByRegion(ic.instances_by_location)} colors={regionColors} />
-      <CompositionBar counts={ic.instances_by_location} colors={zoneColors} />
+      <CompositionBar counts={compositions.machineType} colors={machineTypeColors} />
+      <CompositionBar counts={compositions.region} colors={regionColors} />
+      <CompositionBar counts={compositions.zone} colors={zoneColors} />
     </DataTr>
   );
 }
@@ -314,9 +330,10 @@ function InstCollsTable({ pools, jpim, globalStats, basePath }: {
 }): JSX.Element {
   const allIcs = [...pools, jpim];
   const maxInstances = Math.max(1, ...allIcs.map((ic) => ic.max_instances));
-  const machineTypeColors = compositionColors(allIcs.map((ic) => ic.instances_by_machine_type));
-  const regionColors = compositionColors(allIcs.map((ic) => countsByRegion(ic.instances_by_location)));
-  const zoneColors = compositionColors(allIcs.map((ic) => ic.instances_by_location));
+  const allCompositions = allIcs.map(compositionsOf);
+  const machineTypeColors = compositionColors(allCompositions.map((c) => c.machineType));
+  const regionColors = compositionColors(allCompositions.map((c) => c.region));
+  const zoneColors = compositionColors(allCompositions.map((c) => c.zone));
   const rowProps = { maxInstances, machineTypeColors, regionColors, zoneColors };
   return (
     <div className="overflow-x-auto">
