@@ -1316,13 +1316,35 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommentOnlyBody'
       responses:
         '200':
           description: "Successfully added the user to the billing project."
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SuccessResponse'
+                type: object
+                properties:
+                  billing_project:
+                    type: string
+                  user:
+                    type: string
+        '400':
+          description: >
+            Bad request (invalid JSON, unknown field, or comment not a string or over 1000 characters)
+        '401':
+          description: Unauthorized
+        '403':
+          description: Forbidden - insufficient billing permissions, the user does not exist, or the billing project is closed
+        '404':
+          description: >
+            Billing project not found (global billing managers only; other callers get 403 for a billing project
+            that does not exist)
   '/api/v1alpha/billing_projects/{billing_project}/users/{user}/remove':
     post:
       summary: "Remove a user from a billing project"
@@ -1345,13 +1367,38 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommentOnlyBody'
       responses:
         '200':
           description: "Successfully removed the user from the billing project."
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SuccessResponse'
+                type: object
+                properties:
+                  billing_project:
+                    type: string
+                  user:
+                    type: string
+        '400':
+          description: >
+            Bad request (invalid JSON, unknown field, comment not a string or over 1000 characters,
+            or the billing project is closed or deleted)
+        '401':
+          description: Unauthorized
+        '403':
+          description: >
+            Forbidden - insufficient billing permissions (removing a user other than yourself requires managing the
+            billing project's members)
+        '404':
+          description: >
+            Billing project not found (global billing managers only; other callers get 403 for a billing project
+            that does not exist)
   '/api/v1alpha/billing_projects/{billing_project}/close':
     post:
       summary: "Close billing project"
@@ -1366,13 +1413,32 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommentOnlyBody'
       responses:
         '200':
           description: "Successfully closed the billing project."
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SuccessResponse'
+                type: string
+                description: The billing project name
+        '400':
+          description: >
+            Bad request (invalid JSON, unknown field, comment not a string or over 1000 characters,
+            or the billing project has running batches)
+        '401':
+          description: Unauthorized
+        '403':
+          description: Forbidden - insufficient billing permissions
+        '404':
+          description: >
+            Billing project not found (global billing managers only; other callers get 403 for a billing project
+            that does not exist)
   '/api/v1alpha/billing_projects/{billing_project}/reopen':
     post:
       summary: "Reopen billing project"
@@ -1387,13 +1453,32 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommentOnlyBody'
       responses:
         '200':
           description: "Successfully reopened the billing project."
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SuccessResponse'
+                type: string
+                description: The billing project name
+        '400':
+          description: >
+            Bad request (invalid JSON, unknown field, comment not a string or over 1000 characters,
+            or the billing project is deleted or under a closed quote)
+        '401':
+          description: Unauthorized
+        '403':
+          description: Forbidden - insufficient billing permissions
+        '404':
+          description: >
+            Billing project not found (global billing managers only; other callers get 403 for a billing project
+            that does not exist)
   '/api/v1alpha/billing_projects/{billing_project}/delete':
     post:
       summary: Delete billing project
@@ -1804,11 +1889,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                comment:
-                  type: string
-                  nullable: true
+              $ref: '#/components/schemas/CommentOnlyBody'
       responses:
         '200':
           description: Manager removed, or the user was not a manager of the quote (nothing changed)
@@ -1821,6 +1902,8 @@ paths:
                     type: string
                   user:
                     type: string
+        '400':
+          description: Bad request (invalid JSON, unknown field, or comment not a string or over 1000 characters)
         '401':
           description: Unauthorized
         '403':
@@ -1898,11 +1981,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                comment:
-                  type: string
-                  nullable: true
+              $ref: '#/components/schemas/CommentOnlyBody'
       responses:
         '200':
           description: Quote closed
@@ -1914,7 +1993,9 @@ paths:
                   name:
                     type: string
         '400':
-          description: Bad request (e.g. open billing projects still exist under the quote)
+          description: >
+            Bad request (invalid JSON, unknown field, comment not a string or over 1000 characters, or open
+            billing projects still exist under the quote)
         '401':
           description: Unauthorized
         '403':
@@ -1940,11 +2021,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                comment:
-                  type: string
-                  nullable: true
+              $ref: '#/components/schemas/CommentOnlyBody'
       responses:
         '200':
           description: Quote reopened
@@ -1955,6 +2032,8 @@ paths:
                 properties:
                   name:
                     type: string
+        '400':
+          description: Bad request (invalid JSON, unknown field, or comment not a string or over 1000 characters)
         '401':
           description: Unauthorized
         '403':
@@ -3729,6 +3808,15 @@ components:
           type: integer
           description: "ID of the created job group"
 
+    CommentOnlyBody:
+      type: object
+      additionalProperties: false
+      properties:
+        comment:
+          type: string
+          nullable: true
+          maxLength: 1000
+          description: Optional audit comment
     QuoteSummary:
       type: object
       properties:
