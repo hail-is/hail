@@ -341,6 +341,7 @@ def _inst_coll_summary(ic) -> dict:
         'schedulable_free_cores_mcpu': stats.active_schedulable_free_cores_mcpu,
         'schedulable_cores_mcpu': stats.cores_mcpu_by_state['active'],
         'instances_by_machine_type': dict(Counter(i.machine_type for i in ic.name_instance.values())),
+        'instances_by_region': dict(Counter(i.region for i in ic.name_instance.values())),
     }
 
 
