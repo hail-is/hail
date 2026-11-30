@@ -464,6 +464,11 @@ components:
           type: integer
         schedulable_cores_mcpu:
           type: integer
+        instances_by_machine_type:
+          type: object
+          description: Count of the collection's instances (all states, all versions) by machine type.
+          additionalProperties:
+            type: integer
 
     Instance:
       type: object
@@ -479,6 +484,8 @@ components:
         state:
           type: string
           enum: [pending, active, inactive, deleted]
+        machine_type:
+          type: string
         free_cores_mcpu:
           type: integer
         cores_mcpu:

@@ -33,6 +33,7 @@ interface InstCollSummary {
   max_instances: number;
   schedulable_free_cores_mcpu: number;
   schedulable_cores_mcpu: number;
+  instances_by_machine_type: Record<string, number>;
 }
 
 interface GlobalStats {
@@ -58,6 +59,7 @@ interface InstanceData {
   location: string;
   version: number;
   state: string;
+  machine_type: string;
   free_cores_mcpu: number;
   cores_mcpu: number;
   failed_request_count: number;
@@ -67,7 +69,7 @@ interface InstanceData {
 
 type SortDir = 'asc' | 'desc';
 type InstanceSortCol =
-  | 'name' | 'inst_coll_name' | 'location' | 'version' | 'state'
+  | 'name' | 'inst_coll_name' | 'machine_type' | 'location' | 'version' | 'state'
   | 'free_cores_mcpu' | 'failed_request_count' | 'time_created_ms' | 'age' | 'last_updated_ms';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -210,6 +212,20 @@ function CoreUtilBar({ ic }: { ic: InstCollSummary }): JSX.Element {
   );
 }
 
+function MachineTypeCounts({ counts }: { counts: Record<string, number> }): JSX.Element {
+  const entries = Object.entries(counts).sort(([at, an], [bt, bn]) => bn - an || at.localeCompare(bt));
+  return (
+    <td className={`${TD_BASE} font-mono text-xs whitespace-nowrap`}>
+      {entries.map(([machineType, n]) => (
+        <div key={machineType} className="flex justify-between gap-3">
+          <span>{machineType}</span>
+          <span className="tabular-nums">{n}</span>
+        </div>
+      ))}
+    </td>
+  );
+}
+
 function InstCollRow({ ic, href, showSchedulable, maxInstances }: {
   ic: InstCollSummary;
   href: string;
@@ -219,6 +235,7 @@ function InstCollRow({ ic, href, showSchedulable, maxInstances }: {
   return (
     <DataTr>
       <Td><a href={href} className="text-sky-700 hover:underline">{ic.name}</a></Td>
+      <MachineTypeCounts counts={ic.instances_by_machine_type} />
       <TdNum>{ic.all_versions_instances_by_state.pending ?? 0}</TdNum>
       <TdNum>{ic.all_versions_instances_by_state.active ?? 0}</TdNum>
       <TdNum>{ic.all_versions_instances_by_state.inactive ?? 0}</TdNum>
@@ -259,6 +276,7 @@ function InstCollsTable({ pools, jpim, globalStats, basePath }: {
         <thead>
           <tr>
             <Th colSpan={1}>Name</Th>
+            <Th>Machine Types</Th>
             <Th colSpan={5}>Instances</Th>
             <Th />
             <Th colSpan={4}>Cores</Th>
@@ -267,7 +285,7 @@ function InstCollsTable({ pools, jpim, globalStats, basePath }: {
             <Th colSpan={2}>Utilization</Th>
           </tr>
           <tr>
-            <Th />
+            <Th /><Th />
             <Th>Pending</Th><Th>Active</Th><Th>Inactive</Th><Th>Deleted</Th><Th>Max</Th>
             <Th />
             <Th>Pending</Th><Th>Active</Th><Th>Inactive</Th><Th>Deleted</Th>
@@ -285,6 +303,7 @@ function InstCollsTable({ pools, jpim, globalStats, basePath }: {
         <tfoot>
           <tr>
             <FootTd>Total</FootTd>
+            <FootTd />
             <FootTd className="text-right tabular-nums">{globalStats.n_instances_by_state.pending ?? 0}</FootTd>
             <FootTd className="text-right tabular-nums">{globalStats.n_instances_by_state.active ?? 0}</FootTd>
             <FootTd className="text-right tabular-nums">{globalStats.n_instances_by_state.inactive ?? 0}</FootTd>
@@ -328,6 +347,7 @@ function InstancesTable({ instances }: { instances: InstanceData[] }): JSX.Eleme
         return (
           i.name.toLowerCase().includes(q) ||
           i.inst_coll_name.toLowerCase().includes(q) ||
+          i.machine_type.toLowerCase().includes(q) ||
           i.location.toLowerCase().includes(q) ||
           i.state.toLowerCase().includes(q)
         );
@@ -340,6 +360,7 @@ function InstancesTable({ instances }: { instances: InstanceData[] }): JSX.Eleme
     switch (sortCol) {
       case 'name': av = a.name; bv = b.name; break;
       case 'inst_coll_name': av = a.inst_coll_name; bv = b.inst_coll_name; break;
+      case 'machine_type': av = a.machine_type; bv = b.machine_type; break;
       case 'location': av = a.location; bv = b.location; break;
       case 'version': av = a.version; bv = b.version; break;
       case 'state': av = a.state; bv = b.state; break;
@@ -361,7 +382,7 @@ function InstancesTable({ instances }: { instances: InstanceData[] }): JSX.Eleme
     <>
       <input
         type="text"
-        placeholder="Filter by name, collection, location, or state…"
+        placeholder="Filter by name, collection, machine type, location, or state…"
         value={filter}
         onChange={(e) => { setFilter(e.target.value); }}
         className="mb-2 px-3 py-1.5 border border-zinc-300 rounded text-sm w-full max-w-md"
@@ -372,6 +393,7 @@ function InstancesTable({ instances }: { instances: InstanceData[] }): JSX.Eleme
             <tr>
               <SortTh col="name" label="Name" {...shProps} />
               <SortTh col="inst_coll_name" label="Instance Collection" {...shProps} />
+              <SortTh col="machine_type" label="Machine Type" {...shProps} />
               <SortTh col="location" label="Location" {...shProps} />
               <SortTh col="version" label="Version" {...shProps} />
               <SortTh col="state" label="State" {...shProps} />
@@ -388,6 +410,7 @@ function InstancesTable({ instances }: { instances: InstanceData[] }): JSX.Eleme
               <DataTr key={inst.name}>
                 <Td>{inst.name}</Td>
                 <Td>{inst.inst_coll_name}</Td>
+                <Td className="font-mono">{inst.machine_type}</Td>
                 <Td>{inst.location}</Td>
                 <TdNum>{inst.version}</TdNum>
                 <Td><span className="inline-flex items-center gap-1"><InstanceStateIcon state={inst.state} />{inst.state}</span></Td>

@@ -7,7 +7,7 @@ import re
 import signal
 import traceback
 import warnings
-from collections import defaultdict, namedtuple
+from collections import Counter, defaultdict, namedtuple
 from contextlib import AsyncExitStack
 from functools import wraps
 from typing import Any, Awaitable, Callable, Dict, NoReturn, Optional, Set, Tuple
@@ -340,6 +340,7 @@ def _inst_coll_summary(ic) -> dict:
         'max_instances': ic.max_instances,
         'schedulable_free_cores_mcpu': stats.active_schedulable_free_cores_mcpu,
         'schedulable_cores_mcpu': stats.cores_mcpu_by_state['active'],
+        'instances_by_machine_type': dict(Counter(i.machine_type for i in ic.name_instance.values())),
     }
 
 
@@ -350,6 +351,7 @@ def _instance_to_dict(instance: 'Instance') -> dict:
         'location': instance.location,
         'version': instance.version,
         'state': instance.state,
+        'machine_type': instance.machine_type,
         'free_cores_mcpu': instance.free_cores_mcpu,
         'cores_mcpu': instance.cores_mcpu,
         'failed_request_count': instance.failed_request_count,
