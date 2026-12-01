@@ -1,62 +1,12 @@
 import { useState, useRef, useEffect } from 'react';
 import type { ReactNode } from 'react';
 import type { QueryFieldConfig } from './queryFields';
+import { needsValue, withRowIds } from './querySyntax';
+import type { FreeTextRow, QuerySyntax, Row, StructuredRow } from './querySyntax';
 
 // Query values aren't credentials; keep browser autofill and password-manager widgets (LastPass,
 // 1Password) out of these inputs, which they otherwise latch onto for fields like "user".
 const NO_AUTOFILL = { autoComplete: 'off', 'data-lpignore': 'true', 'data-1p-ignore': 'true' } as const;
-
-let rowIdCounter = 0;
-function newRowId(): string {
-  rowIdCounter += 1;
-  return `qb-row-${rowIdCounter}`;
-}
-
-interface StructuredRow {
-  kind: 'structured';
-  id: string;
-  field: string;
-  operator: string;
-  value: string;
-}
-
-interface FreeTextRow {
-  kind: 'freetext';
-  id: string;
-  value: string;
-}
-
-type Row = StructuredRow | FreeTextRow;
-
-const LINE_PATTERN = /^(\w+)\s*(=~|!~|<=|>=|!=|==|=|<|>)\s*(.+)$/;
-
-function classifyLine(line: string, fields: readonly QueryFieldConfig[]): Row {
-  const match = LINE_PATTERN.exec(line.trim());
-  if (match) {
-    const [, field, operator, value] = match;
-    const config = fields.find((f) => f.field === field);
-    if (config?.operators.includes(operator)) {
-      return { kind: 'structured', id: newRowId(), field, operator, value };
-    }
-  }
-  return { kind: 'freetext', id: newRowId(), value: line.trim() };
-}
-
-function parseQuery(q: string, fields: readonly QueryFieldConfig[]): Row[] {
-  const lines = q.split('\n').map((l) => l.trim()).filter((l) => l.length > 0);
-  return lines.map((line) => classifyLine(line, fields));
-}
-
-function buildQuery(rows: Row[]): string {
-  return rows
-    .map((row) => {
-      if (row.kind === 'freetext') return row.value.trim();
-      if (row.field && row.operator && row.value) return `${row.field} ${row.operator} ${row.value}`;
-      return '';
-    })
-    .filter((part) => part.length > 0)
-    .join('\n');
-}
 
 function StructuredRowEditor({ row, fields, onChange, onRemove }: {
   row: StructuredRow;
@@ -70,7 +20,7 @@ function StructuredRowEditor({ row, fields, onChange, onRemove }: {
     <div className="flex space-x-2 items-center">
       <select
         value={row.field}
-        onChange={(e) => { onChange({ ...row, field: e.target.value, operator: '', value: '' }); }}
+        onChange={(e) => { onChange({ ...row, field: e.target.value, operator: '', key: '', value: '' }); }}
         className="p-2 bg-white rounded border"
       >
         <option value="">Select a field...</option>
@@ -87,7 +37,21 @@ function StructuredRowEditor({ row, fields, onChange, onRemove }: {
         {config?.operators.map((op) => <option key={op} value={op}>{op}</option>)}
       </select>
 
-      {config?.valueKind === 'enum' ? (
+      {config?.hasKey && (
+        <input
+          type="text"
+          value={row.key}
+          onChange={(e) => { onChange({ ...row, key: e.target.value }); }}
+          placeholder="Key..."
+          aria-label="Key"
+          {...NO_AUTOFILL}
+          className="p-2 bg-white rounded border w-32"
+        />
+      )}
+
+      {!needsValue(config, row.operator) ? (
+        <span className="flex-grow" />
+      ) : config?.valueKind === 'enum' && row.operator !== 'in' ? (
         <select
           value={row.value}
           onChange={(e) => { onChange({ ...row, value: e.target.value }); }}
@@ -101,7 +65,7 @@ function StructuredRowEditor({ row, fields, onChange, onRemove }: {
           type="text"
           value={row.value}
           onChange={(e) => { onChange({ ...row, value: e.target.value }); }}
-          placeholder={config?.placeholder ?? 'Enter value...'}
+          placeholder={row.operator === 'in' ? 'Comma-separated values...' : (config?.placeholder ?? 'Enter value...')}
           {...NO_AUTOFILL}
           className="p-2 bg-white rounded border flex-grow"
         />
@@ -119,8 +83,9 @@ function StructuredRowEditor({ row, fields, onChange, onRemove }: {
   );
 }
 
-function FreeTextRowEditor({ row, onChange, onRemove }: {
+function FreeTextRowEditor({ row, placeholder, onChange, onRemove }: {
   row: FreeTextRow;
+  placeholder: string;
   onChange: (_row: FreeTextRow) => void;
   onRemove: () => void;
 }): JSX.Element {
@@ -131,7 +96,7 @@ function FreeTextRowEditor({ row, onChange, onRemove }: {
         type="text"
         value={row.value}
         onChange={(e) => { onChange({ ...row, value: e.target.value }); }}
-        placeholder='partial match &mdash; wrap in "quotes" for exact match'
+        placeholder={placeholder}
         {...NO_AUTOFILL}
         className="p-2 bg-white rounded border flex-grow"
       />
@@ -147,8 +112,9 @@ function FreeTextRowEditor({ row, onChange, onRemove }: {
   );
 }
 
-export function QueryBuilder({ fields, q, onSearch, onDirtyChange, emptyLabel = 'Showing all jobs', header }: {
+export function QueryBuilder({ fields, syntax, q, onSearch, onDirtyChange, emptyLabel = 'Showing all jobs', header }: {
   fields: readonly QueryFieldConfig[];
+  syntax: QuerySyntax;
   q: string;
   emptyLabel?: string;
   // Rendered at the top of the query box in builder mode (e.g. preset queries).
@@ -156,11 +122,24 @@ export function QueryBuilder({ fields, q, onSearch, onDirtyChange, emptyLabel = 
   onSearch: (_q: string) => void;
   onDirtyChange?: (_dirty: boolean) => void;
 }): JSX.Element {
-  const [mode, setMode] = useState<'builder' | 'text'>('builder');
-  const [rows, setRows] = useState<Row[]>(() => parseQuery(q, fields));
+  const parseRows = (query: string): Row[] | null => {
+    const drafts = syntax.parse(query, fields);
+    return drafts == null ? null : withRowIds(drafts);
+  };
+
+  const [rows, setRows] = useState<Row[]>(() => parseRows(q) ?? []);
+  // A query the rows can't express opens (and stays) in text mode.
+  const [mode, setMode] = useState<'builder' | 'text'>(() => (syntax.parse(q, fields) == null ? 'text' : 'builder'));
   const [textValue, setTextValue] = useState(q);
   const lastSyncedQ = useRef(q);
   const [prevQ, setPrevQ] = useState(q);
+
+  const loadQuery = (query: string) => {
+    const parsed = parseRows(query);
+    setRows(parsed ?? []);
+    setTextValue(query);
+    if (parsed == null) setMode('text');
+  };
 
   // Reparse synchronously during render (not in a useEffect) so an external `q` change (initial
   // load, status-count filters) paints correctly the first time, with no dirty-flag flash.
@@ -169,28 +148,28 @@ export function QueryBuilder({ fields, q, onSearch, onDirtyChange, emptyLabel = 
     setPrevQ(q);
     if (q !== lastSyncedQ.current) {
       lastSyncedQ.current = q;
-      setRows(parseQuery(q, fields));
-      setTextValue(q);
+      loadQuery(q);
     }
   }
 
-  const draftQuery = mode === 'builder' ? buildQuery(rows) : textValue.trim();
+  const textError = mode === 'text' ? syntax.validate(textValue) : null;
+  const textRepresentable = mode === 'text' && textError == null && syntax.parse(textValue, fields) != null;
+  const draftQuery = mode === 'builder' ? syntax.build(rows, fields) : syntax.normalize(textValue);
   const dirty = draftQuery !== q;
 
   const onDirtyChangeRef = useRef(onDirtyChange);
   onDirtyChangeRef.current = onDirtyChange;
   useEffect(() => { onDirtyChangeRef.current?.(dirty); }, [dirty]);
 
-  const commit = (newRows: Row[], newText: string) => {
-    const built = mode === 'builder' ? buildQuery(newRows) : newText;
-    lastSyncedQ.current = built;
-    onSearch(built);
+  const commit = () => {
+    if (textError != null) return;
+    lastSyncedQ.current = draftQuery;
+    onSearch(draftQuery);
   };
 
   const reset = () => {
     lastSyncedQ.current = q;
-    setRows(parseQuery(q, fields));
-    setTextValue(q);
+    loadQuery(q);
   };
 
   const updateRow = (id: string, updated: Row) => {
@@ -202,22 +181,22 @@ export function QueryBuilder({ fields, q, onSearch, onDirtyChange, emptyLabel = 
   };
 
   const addStructuredRow = () => {
-    setRows((prev) => [...prev, { kind: 'structured', id: newRowId(), field: '', operator: '', value: '' }]);
+    setRows((prev) => [...prev, ...withRowIds([{ kind: 'structured', field: '', operator: '', key: '', value: '' }])]);
   };
 
   const addFreeTextRow = () => {
-    setRows((prev) => [...prev, { kind: 'freetext', id: newRowId(), value: '' }]);
+    setRows((prev) => [...prev, ...withRowIds([{ kind: 'freetext', value: '' }])]);
   };
 
   const switchToText = () => {
     if (mode === 'text') return;
-    setTextValue(buildQuery(rows));
+    setTextValue(syntax.build(rows, fields));
     setMode('text');
   };
 
   const switchToBuilder = () => {
-    if (mode === 'builder') return;
-    setRows(parseQuery(textValue, fields));
+    if (mode === 'builder' || !textRepresentable) return;
+    setRows(parseRows(textValue) ?? []);
     setMode('builder');
   };
 
@@ -240,7 +219,7 @@ export function QueryBuilder({ fields, q, onSearch, onDirtyChange, emptyLabel = 
       )}
       <button
         type="submit"
-        disabled={!dirty}
+        disabled={!dirty || textError != null}
         className="px-3 py-1 bg-blue-500 text-white rounded text-sm hover:bg-blue-600 disabled:opacity-50 disabled:hover:bg-blue-500"
       >
         Search
@@ -251,14 +230,18 @@ export function QueryBuilder({ fields, q, onSearch, onDirtyChange, emptyLabel = 
   return (
     <form
       className="flex space-x-4"
-      onSubmit={(e) => { e.preventDefault(); commit(rows, textValue); }}
+      onSubmit={(e) => { e.preventDefault(); commit(); }}
     >
       <div className="flex-grow">
         <div className="flex gap-1">
           <button
             type="button"
             onClick={switchToBuilder}
-            className={`px-3 py-1 text-sm rounded-t ${
+            disabled={mode === 'text' && !textRepresentable}
+            title={mode === 'text' && !textRepresentable
+              ? 'This query can only be edited as text (it uses or, nesting, or isn\'t valid yet)'
+              : undefined}
+            className={`px-3 py-1 text-sm rounded-t disabled:opacity-50 disabled:cursor-not-allowed ${
               mode === 'builder' ? 'bg-slate-200 font-medium' : 'bg-slate-100 text-zinc-500 hover:bg-slate-200'
             }`}
           >
@@ -271,11 +254,11 @@ export function QueryBuilder({ fields, q, onSearch, onDirtyChange, emptyLabel = 
               mode === 'text' ? 'bg-slate-200 font-medium' : 'bg-slate-100 text-zinc-500 hover:bg-slate-200'
             }`}
           >
-            Text Query
+            {syntax.textTabLabel}
           </button>
-          {mode === 'text' && (
+          {mode === 'text' && syntax.helpHref && (
             <a
-              href="https://hail.is/docs/batch/advanced_search_help.html"
+              href={syntax.helpHref}
               target="_blank"
               rel="noreferrer"
               title="Query syntax help"
@@ -305,6 +288,7 @@ export function QueryBuilder({ fields, q, onSearch, onDirtyChange, emptyLabel = 
               <FreeTextRowEditor
                 key={row.id}
                 row={row}
+                placeholder={syntax.freeTextPlaceholder}
                 onChange={(r) => { updateRow(row.id, r); }}
                 onRemove={() => { removeRow(row.id); }}
               />
@@ -337,12 +321,13 @@ export function QueryBuilder({ fields, q, onSearch, onDirtyChange, emptyLabel = 
             <textarea
               value={textValue}
               onChange={(e) => { setTextValue(e.target.value); }}
-              placeholder='Enter search query (e.g., "cost > 5.00")'
+              placeholder={syntax.textPlaceholder}
               spellCheck={false}
               autoCorrect="off"
               {...NO_AUTOFILL}
               className="h-32 w-full p-4 bg-white rounded resize whitespace-pre border"
             />
+            {textError != null && <div className="text-sm text-red-600">{textError}</div>}
 
             {actionRow}
           </div>

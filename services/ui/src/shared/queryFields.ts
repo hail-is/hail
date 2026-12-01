@@ -7,6 +7,10 @@ export interface QueryFieldConfig {
   readonly valueKind: QueryFieldValueKind;
   readonly placeholder?: string;
   readonly enumValues?: readonly string[];
+  // The row also takes a key (e.g. which attribute).
+  readonly hasKey?: boolean;
+  // Operators that take no value (e.g. `exists`).
+  readonly noValueOperators?: readonly string[];
 }
 
 const STRING_OPS = ['=', '!=', '=~', '!~'] as const;
