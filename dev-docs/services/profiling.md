@@ -1,12 +1,14 @@
 # Profiling a Service in Production
 
 Some services can run the [Google Cloud Profiler](https://cloud.google.com/profiler/docs/profiling-python) agent. It is
-**off by default** and enabled per deployment by setting the `HAIL_SHOULD_PROFILE` environment variable (any value).
+**off by default**: each deployment yaml sets `HAIL_SHOULD_PROFILE` to `"0"`, and the profiler only starts when it is
+`"1"`.
 The wiring lives in `gear/gear/profiling.py` (`install_profiler_if_requested`), which only acts when `CLOUD == gcp`.
 
 > **Warning:** the Cloud Profiler CPU sampler is known to cause segfaults (exit code 139) in our Python 3.12 services.
 > Expect intermittent container restarts while it is enabled; under load, batch-driver saw several per hour. Only
-> enable it for a bounded window (e.g. 15–30 minutes), ideally at a quieter time, and always turn it back off.
+> enable it for a bounded window (e.g. 15–30 minutes), ideally at a quieter time, and always turn it back off yourself.
+> The next deploy resets it, but deploys can be days apart.
 
 ## Supported services
 
@@ -17,7 +19,7 @@ The wiring lives in `gear/gear/profiling.py` (`install_profiler_if_requested`), 
 | `auth` | `auth` | `auth` | RollingUpdate |
 | `ci` | `ci` | `ci` | RollingUpdate |
 
-`auth-driver` does not call the profiler hook, so setting the variable there does nothing.
+`auth-driver` does not call the profiler hook and does not set the variable.
 
 ## Enable
 
@@ -43,16 +45,18 @@ Give it a few minutes after the rollout before profiles appear.
 ## Disable
 
 ```bash
-kubectl -n default set env deploy/<deployment> -c <container> HAIL_SHOULD_PROFILE-
+kubectl -n default set env deploy/<deployment> -c <container> HAIL_SHOULD_PROFILE=0
 ```
 
-The next CI deploy of the service also resets it, since the deployment yaml does not set the variable.
+Set it to `0` rather than removing it (`HAIL_SHOULD_PROFILE-`). Because the deployment yaml sets the variable, the next CI
+deploy also resets it to `0`; a variable that exists only on the live deployment would survive deploys, since
+`kubectl apply` only removes fields recorded in its last-applied configuration.
 
 ## Tip: catching segfault stacks
 
 Setting `PYTHONFAULTHANDLER=1` the same way makes a segfault print the Python stack of every thread to stderr. In Cloud
-Logging, look for log name `stderr` and `textPayload:"Fatal Python error"`. Remove it with `PYTHONFAULTHANDLER-` when
-done.
+Logging, look for log name `stderr` and `textPayload:"Fatal Python error"`. The yaml doesn't set this variable, so
+deploys won't remove it; remove it with `PYTHONFAULTHANDLER-` when done.
 
 ## Lower-risk alternative: py-spy
 
