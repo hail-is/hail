@@ -116,7 +116,7 @@ function wallClockMs(job: JobListEntry): number | null {
 function ElapsedSoFar({ startMs }: { startMs: number }): JSX.Element {
   const now = useNow(1000);
   return (
-    <span className="inline-flex items-center gap-1" title="So far (still running)">
+    <span className="inline-flex items-center gap-1">
       {formatDuration(Math.max(0, now - startMs))}
       <SpinnerIcon className="text-zinc-400" />
     </span>
