@@ -37,22 +37,6 @@ export interface BatchListPage {
   last_batch_id?: number;
 }
 
-export interface BatchJob {
-  batch_id: number;
-  job_id: number;
-  name: string | null;
-  state: string;
-  exit_code?: number | null;
-  duration?: number | null;
-  cost: number;
-  always_run: boolean;
-}
-
-export interface BatchJobsPage {
-  jobs: BatchJob[];
-  last_job_id?: number;
-}
-
 export type JobState = 'Pending' | 'Ready' | 'Creating' | 'Running' | 'Success' | 'Failed' | 'Error' | 'Cancelled';
 
 export const TERMINAL_JOB_STATES: readonly JobState[] = ['Success', 'Failed', 'Error', 'Cancelled'];
@@ -274,16 +258,6 @@ export function createHailApi(basePath: string) {
 
     getBatch: (batchId: string) =>
       hailApiFetch<Batch>(`${basePath}/api/v1alpha/batches/${batchId}`),
-
-    getBatchJobs: (batchId: string, params: { q?: string; lastJobId?: number }) => {
-      const search = new URLSearchParams();
-      if (params.q) search.set('q', params.q);
-      if (params.lastJobId != null) search.set('last_job_id', String(params.lastJobId));
-      // Otherwise jobs nested in child job groups (e.g. CI's per-shard test groups) are omitted.
-      search.set('recursive', 'true');
-      const qs = search.toString();
-      return hailApiFetch<BatchJobsPage>(`${basePath}/api/v2alpha/batches/${batchId}/jobs?${qs}`);
-    },
 
     getJobList: (batchId: number | string, params: JobListParams, signal?: AbortSignal) =>
       hailApiFetch<JobListResponse>(
