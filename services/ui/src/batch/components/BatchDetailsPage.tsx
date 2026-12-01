@@ -105,6 +105,22 @@ function JobStatusTable({ batch, onSearch }: { batch: Batch; onSearch: (_filter:
   );
 }
 
+// The whole job, retries included: earliest attempt start to latest attempt end. The API only
+// returns end_time once the job is finished.
+function wallClockMs(job: JobListEntry): number | null {
+  return job.start_time != null && job.end_time != null ? job.end_time - job.start_time : null;
+}
+
+function DurationCell({ ms, running }: { ms: number | null; running: boolean }): JSX.Element {
+  return (
+    <td className="hidden lg:table-cell font-light">
+      {ms != null
+        ? formatDuration(ms)
+        : running ? <SpinnerIcon className="text-zinc-400" /> : <span className="text-zinc-400">--</span>}
+    </td>
+  );
+}
+
 function JobRow({ basePath, batchId, job }: { basePath: string; batchId: string; job: JobListEntry }): JSX.Element {
   return (
     <tr className="border border-collapse hover:bg-slate-100">
@@ -132,11 +148,8 @@ function JobRow({ basePath, batchId, job }: { basePath: string; batchId: string;
       <td className="hidden lg:table-cell font-light">
         {job.exit_code ?? (job.state === 'Running' ? <SpinnerIcon className="text-zinc-400" /> : <span className="text-zinc-400">--</span>)}
       </td>
-      <td className="hidden lg:table-cell font-light">
-        {job.latest_attempt_duration != null
-          ? formatDuration(job.latest_attempt_duration)
-          : job.state === 'Running' ? <SpinnerIcon className="text-zinc-400" /> : <span className="text-zinc-400">--</span>}
-      </td>
+      <DurationCell ms={wallClockMs(job)} running={job.state === 'Running'} />
+      <DurationCell ms={job.latest_attempt_duration} running={job.state === 'Running'} />
       <td className="hidden md:table-cell font-light">
         {job.cost != null ? <CostDisplay cost={job.cost} /> : <span className="text-zinc-400">--</span>}
       </td>
@@ -351,11 +364,25 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
               <table className="table-auto w-full" id="batch">
                 <thead>
                   <tr>
-                    <th className="h-12 bg-slate-200 font-light text-md text-left px-4 rounded-tl">ID</th>
-                    <th className="h-12 bg-slate-200 font-light text-md text-left rounded-tr md:rounded-tr-none">Name</th>
-                    <th className="h-12 bg-slate-200 font-light text-md text-left hidden lg:table-cell">Exit Code</th>
-                    <th className="h-12 bg-slate-200 font-light text-md text-left hidden lg:table-cell" title="Run time of the latest attempt">Duration</th>
-                    <th className="h-12 bg-slate-200 font-light text-md text-left hidden md:table-cell rounded-tr">Cost</th>
+                    <th rowSpan={2} className="h-12 bg-slate-200 font-light text-md text-left px-4 rounded-tl">ID</th>
+                    <th rowSpan={2} className="h-12 bg-slate-200 font-light text-md text-left rounded-tr md:rounded-tr-none">Name</th>
+                    <th rowSpan={2} className="h-12 bg-slate-200 font-light text-md text-left hidden lg:table-cell">Exit Code</th>
+                    <th colSpan={2} className="pt-2 bg-slate-200 font-light text-md text-left hidden lg:table-cell">Duration</th>
+                    <th rowSpan={2} className="h-12 bg-slate-200 font-light text-md text-left hidden md:table-cell rounded-tr">Cost</th>
+                  </tr>
+                  <tr>
+                    <th
+                      className="pb-2 pr-4 bg-slate-200 font-light text-xs text-zinc-500 text-left hidden lg:table-cell"
+                      title="Wall-clock time of the whole job, including retries"
+                    >
+                      Total
+                    </th>
+                    <th
+                      className="pb-2 pr-4 bg-slate-200 font-light text-xs text-zinc-500 text-left hidden lg:table-cell"
+                      title="Run time of the latest attempt"
+                    >
+                      Last attempt
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="border border-collapse border-slate-50">
