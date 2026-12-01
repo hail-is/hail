@@ -2715,6 +2715,7 @@ async def get_attempts(request: web.Request, _, batch_id: int) -> web.Response:
 
 
 @routes.get('/api/v2alpha/batches/{batch_id}/job-list')
+@cors_allow_hail_services
 @billing_project_users_only()
 @add_metadata_to_request
 async def get_job_list_v2(request: web.Request, _, batch_id: int) -> web.Response:
