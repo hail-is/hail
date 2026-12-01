@@ -11,6 +11,7 @@ import { SegmentedBar } from '../../shared/SegmentedBar';
 import { SpinnerIcon } from '../../shared/SpinnerIcon';
 import { QueryBuilder } from '../../shared/QueryBuilder';
 import { batchQueryFields } from '../../shared/queryFields';
+import { qLineSyntax } from '../../shared/querySyntax';
 import { defaultBatchQuery, useBatchList } from '../hooks/useBatchList';
 import { formatDuration } from '../../shared/timeUtils';
 
@@ -372,6 +373,7 @@ export function BatchesPage({ basePath, username }: Props): JSX.Element {
       <div className="flex flex-col w-full mt-4 space-y-4">
         <QueryBuilder
           fields={batchQueryFields}
+          syntax={qLineSyntax}
           q={q}
           onSearch={setSearch}
           onDirtyChange={setQueryDirty}

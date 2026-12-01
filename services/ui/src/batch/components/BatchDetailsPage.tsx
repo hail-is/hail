@@ -9,6 +9,7 @@ import { SpinnerIcon } from '../../shared/SpinnerIcon';
 import { formatDuration, formatTimestamp } from '../../shared/timeUtils';
 import { QueryBuilder } from '../../shared/QueryBuilder';
 import { jobQueryFields } from '../../shared/queryFields';
+import { qLineSyntax } from '../../shared/querySyntax';
 import { useBatchDetails } from '../hooks/useBatchDetails';
 
 interface Props {
@@ -330,7 +331,7 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
         </div>
 
         <div className="flex flex-col w-full lg:basis-3/5">
-          <QueryBuilder fields={jobQueryFields} q={q} onSearch={setSearch} onDirtyChange={setQueryDirty} />
+          <QueryBuilder fields={jobQueryFields} syntax={qLineSyntax} q={q} onSearch={setSearch} onDirtyChange={setQueryDirty} />
 
           {error && jobs == null ? (
             <div className="mt-4 text-red-600">Error loading jobs: {error}</div>
