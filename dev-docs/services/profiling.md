@@ -20,6 +20,12 @@ The wiring lives in `gear/gear/profiling.py` (`install_profiler_if_requested`), 
 | `auth-driver` | `auth-driver` | `auth-driver` | Recreate |
 | `ci` | `ci` | `ci` | RollingUpdate |
 
+`auth` currently produces no profiles: the agent starts but its uploads fail with `403 PERMISSION_DENIED`. The agent
+authenticates via Application Default Credentials, and unlike the other deployments, `auth` does not set
+`GOOGLE_APPLICATION_CREDENTIALS`, so the agent uses the pod's ambient identity, which lacks `roles/cloudprofiler.agent`.
+Making it work means granting that role to the ambient identity (or pointing ADC at auth's GSA key, which gives the
+whole process ADC access to that key).
+
 ## Enable
 
 ```bash
