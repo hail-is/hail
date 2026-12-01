@@ -328,6 +328,11 @@ export function QueryBuilder({ fields, syntax, q, onSearch, onDirtyChange, empty
               className="h-32 w-full p-4 bg-white rounded resize whitespace-pre border"
             />
             {textError != null && <div className="text-sm text-red-600">{textError}</div>}
+            {textError == null && !textRepresentable && textValue.trim() !== '' && (
+              <div className="text-sm text-zinc-500">
+                This query uses features the Query Builder can&apos;t show (such as or, or nesting), so it can only be edited here.
+              </div>
+            )}
 
             {actionRow}
           </div>
