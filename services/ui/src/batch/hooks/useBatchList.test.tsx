@@ -120,7 +120,7 @@ describe('pagination', () => {
     expect(result.current.hasNextPage).toBe(true);
 
     fetchMock.mockImplementationOnce(() =>
-      Promise.resolve({ ok: false, status: 400, statusText: 'Bad Request', text: () => Promise.resolve('bad query') }));
+      Promise.resolve({ ok: false, status: 400, statusText: 'Bad Request', headers: new Headers(), text: () => Promise.resolve('bad query') }));
     act(() => { result.current.setSearch('nonsense'); });
     await flush();
     expect(result.current.error).not.toBeNull();
