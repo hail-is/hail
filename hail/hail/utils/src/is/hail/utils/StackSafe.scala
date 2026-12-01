@@ -4,6 +4,8 @@ import scala.annotation.tailrec
 import scala.collection.{BuildFrom, Factory}
 import scala.collection.immutable.ArraySeq
 
+import java.util.function.IntFunction
+
 object StackSafe {
 
   def done[A](result: A): StackFrame[A] = new Done(result)
@@ -138,6 +140,23 @@ object StackSafe {
       step = call(i.next().flatMap(k))
       loop()
     }
+  }
+
+  def times(n: Int)(f: IntFunction[StackFrame[Unit]]): StackFrame[Unit] = {
+    var i = 0
+    var step: StackFrame[Unit] = null
+
+    def loop(): StackFrame[Unit] =
+      if (i < n) step else done(())
+
+    val k: Unit => StackFrame[Unit] = _ => loop()
+
+    step = call {
+      val j = i
+      i += 1
+      f(j).flatMap(k)
+    }
+    loop()
   }
 
   def fillArray[A, C](n: Int)(body: => StackFrame[A])(implicit bf: Factory[A, C]): StackFrame[C] = {

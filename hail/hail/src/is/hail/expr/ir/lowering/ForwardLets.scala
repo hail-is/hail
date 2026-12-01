@@ -75,6 +75,6 @@ object ForwardLets extends Logging {
             ir.mapChildrenWithEnv(env)((_, _) => None)(rewrite)
         }
 
-      rewrite(ir0, BindingEnv.empty[Option[IR]].createAgg.createScan).asInstanceOf[T]
+      rewrite(ir0, BindingEnv.noBindings[Option[IR]]).asInstanceOf[T]
     }
 }

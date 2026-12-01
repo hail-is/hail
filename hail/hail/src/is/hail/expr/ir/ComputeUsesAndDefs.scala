@@ -15,7 +15,7 @@ object ComputeUsesAndDefs {
     val uses = Memo.empty[mutable.Set[RefEquality[BaseRef]]]
     val defs = Memo.empty[BaseIR]
     val free = mutable.Set.empty[RefEquality[BaseRef]]
-    val empty = BindingEnv.empty[BaseIR].createAgg.createScan
+    val empty = BindingEnv.noBindings[BaseIR]
 
     def compute(ir: BaseIR, env: BindingEnv[BaseIR]): Unit = {
 
@@ -41,14 +41,10 @@ object ComputeUsesAndDefs {
         case _ =>
       }
 
-      ir.children
-        .zipWithIndex
-        .foreach { case (child, i) =>
-          val newBindings = ChildEnv.get(empty, ir, i)((_, _) => ir)
-          if (!newBindings.allEmpty && !uses.contains(ir))
-            uses.bind(ir, mutable.Set.empty[RefEquality[BaseRef]])
-          compute(child, ChildEnv.get(env, ir, i)((_, _) => ir))
-        }
+      ir.forEachChildWithEnv(env) { (_, _) =>
+        if (!uses.contains(ir)) uses.bind(ir, mutable.Set.empty[RefEquality[BaseRef]])
+        ir
+      }(compute)
     }
 
     compute(ir0, empty)

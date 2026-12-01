@@ -1148,7 +1148,7 @@ object PruneDeadFields extends Logging {
     memo: ComputeMutableState,
   ): Unit = {
     memo.requestedType.bind(bmir, requestedType)
-    val env = BindingEnv.empty[TypeState].createAgg.createScan
+    val env = BindingEnv.noBindings[TypeState]
     bmir.forEachChildWithEnv(env)((_, t) => TypeState(t)) {
       case (mir: MatrixIR, _) => memoizeMatrixIR(ctx, mir, mir.typ, memo)
       case (tir: TableIR, _) => memoizeTableIR(ctx, tir, tir.typ, memo)
@@ -1256,7 +1256,7 @@ object PruneDeadFields extends Logging {
       childIdx,
       requestedType,
       memo,
-      BindingEnv.empty.createAgg.createScan,
+      BindingEnv.noBindings,
     )
 
   private def createTypeStatesAndMemoize(
@@ -1292,7 +1292,7 @@ object PruneDeadFields extends Logging {
     ir: IR,
     requestedType: Type,
     memo: ComputeMutableState,
-    env: BindingEnv[TypeState] = BindingEnv.empty.createAgg.createScan,
+    env: BindingEnv[TypeState] = BindingEnv.noBindings,
   ): Unit = {
     def recurMax(ir: IR, childIdx: Int): Unit =
       recur(ir, childIdx, ir.getChild(childIdx).asInstanceOf[IR].typ)
@@ -1386,11 +1386,21 @@ object PruneDeadFields extends Logging {
       case Consume(_) =>
         recurMax(ir, 0)
 
-      case Block(bindings, _) =>
+      case Block(bindings, body) =>
         val typeStates = mutable.HashMap.empty[Name, TypeState]
-        recurWithTypeStates(ir, bindings.length, requestedType, typeStates)
-        for (i <- bindings.indices.reverse)
-          recurWithTypeStates(ir, i, typeStates(bindings(i).name).newType, typeStates)
+        val childEnvs = ArraySeq.newBuilder[BindingEnv[TypeState]]
+        ir.forEachChildWithEnv(env) { (name, typ) =>
+          val state = typeStates.getOrElseUpdate(name, TypeState(typ))
+          assert(typ == state.origType)
+          state
+        }((_, childEnv) => childEnvs += childEnv: Unit)
+        val envOf = childEnvs.result()
+
+        memoizeValueIR(ctx, body, requestedType, memo, envOf(bindings.length))
+        for (i <- bindings.indices.reverse) {
+          val Binding(name, value, _) = bindings(i)
+          memoizeValueIR(ctx, value, typeStates(name).newType, memo, envOf(i))
+        }
 
       case Ref(name, _) =>
 //        env.eval.lookupOption(name).foreach(_.union(requestedType))

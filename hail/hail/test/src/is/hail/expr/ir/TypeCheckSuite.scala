@@ -23,7 +23,7 @@ class TypeCheckSuite {
       }
 
     interceptException[NoSuchElementException]("x could not be resolved") {
-      TypeCheck(ctx, badIr, BindingEnv.empty.createAgg.createScan)
+      TypeCheck(ctx, badIr, BindingEnv.noBindings)
     }
   }
 
@@ -37,7 +37,7 @@ class TypeCheckSuite {
         AggFilter(z ceq 0, x, scope == Scope.SCAN)
       }
 
-    TypeCheck(ctx, goodIr, BindingEnv.empty.createAgg.createScan)
+    TypeCheck(ctx, goodIr, BindingEnv.noBindings)
   }
 
   @Test def testBufferedAggregateInitAggsCannotSeeElement(implicit ctx: ExecuteContext): Unit = {
@@ -85,7 +85,7 @@ class TypeCheckSuite {
   @ParameterizedTest("aggsInsideScans")
   def testAggInsideScanFails(badIr: IR)(implicit ctx: ExecuteContext): Unit =
     interceptException[AssertionError]("ApplyAggOp outside an agg scope") {
-      TypeCheck(ctx, badIr, BindingEnv.empty.createAgg.createScan)
+      TypeCheck(ctx, badIr, BindingEnv.noBindings)
     }
 
   // Promoting agg drops scan: a scan op can't sit inside an agg.
@@ -116,7 +116,7 @@ class TypeCheckSuite {
   @ParameterizedTest("scansInsideAggs")
   def testScanInsideAggFails(badIr: IR)(implicit ctx: ExecuteContext): Unit =
     interceptException[AssertionError]("ApplyScanOp outside a scan scope") {
-      TypeCheck(ctx, badIr, BindingEnv.empty.createAgg.createScan)
+      TypeCheck(ctx, badIr, BindingEnv.noBindings)
     }
 
   @Test def testTableMapGlobalsAggregatesOverRows(implicit ctx: ExecuteContext): Unit = {
