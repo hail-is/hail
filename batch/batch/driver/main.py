@@ -2130,6 +2130,16 @@ Resource = namedtuple('Resource', ['resource_id', 'deduped_resource_id'])
 
 
 async def refresh_globals_from_db(app, db):
+    # Rows in resources are only ever added, so the full table is re-read only when (row count, max id)
+    # changes. The count catches a row whose auto-increment id is below the max already seen because its
+    # inserting transaction committed late.
+    if 'resource_name_to_id' in app:
+        row = await db.select_and_fetchone("""
+SELECT COUNT(*) AS n_resources, MAX(resource_id) AS max_resource_id FROM resources;
+""")
+        if (row['n_resources'], row['max_resource_id']) == app['resources_fingerprint']:
+            return
+
     resource_ids = {
         record['resource']: Resource(record['resource_id'], record['deduped_resource_id'])
         async for record in db.select_and_fetchall("""
@@ -2138,6 +2148,10 @@ SELECT resource, resource_id, deduped_resource_id FROM resources;
     }
 
     app['resource_name_to_id'] = resource_ids
+    app['resources_fingerprint'] = (
+        len(resource_ids),
+        max((r.resource_id for r in resource_ids.values()), default=None),
+    )
 
 
 class BatchDriverAccessLogger(AccessLogger):
