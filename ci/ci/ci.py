@@ -1654,13 +1654,24 @@ async def cleanup_expired_namespaces(db: Database):
         await record_event(db, CIEvent.NAMESPACE_EXPIRED_CLEANUP, namespace=namespace)
 
 
-async def update_envoy_configs(db: Database, k8s_client):
+# Re-apply unchanged configs this often so manual edits to the configmaps are still reverted.
+ENVOY_CONFIG_REAPPLY_SECS = 300
+
+
+async def update_envoy_configs(db: Database, k8s_client, last_applied: Dict[str, Tuple[dict, dict, float]]):
     assert DEFAULT_NAMESPACE == 'default'
     api_response = await k8s_client.list_namespace()
     live_namespaces = list(ns.metadata.name for ns in api_response.items)
 
     for proxy in ('gateway', 'internal-gateway'):
         cds, rds = await generate_envoy_configs(db, proxy, live_namespaces)
+        previous = last_applied.get(proxy)
+        if (
+            previous is not None
+            and previous[:2] == (cds, rds)
+            and time.monotonic() - previous[2] < ENVOY_CONFIG_REAPPLY_SECS
+        ):
+            continue
         configmap_name = f'{proxy}-xds-config'
         configmap = await k8s_client.read_namespaced_config_map(
             name=configmap_name,
@@ -1673,6 +1684,7 @@ async def update_envoy_configs(db: Database, k8s_client):
             namespace=DEFAULT_NAMESPACE,
             body=configmap,
         )
+        last_applied[proxy] = (cds, rds, time.monotonic())
 
 
 async def generate_envoy_configs(db: Database, proxy: str, namespaces: Optional[List[str]] = None) -> Tuple[dict, dict]:
@@ -1785,8 +1797,9 @@ SELECT frozen_merge_deploy FROM globals;
     if DEFAULT_NAMESPACE == 'default':
         kubernetes_asyncio.config.load_incluster_config()
         k8s_client = kubernetes_asyncio.client.CoreV1Api()
+        last_applied_envoy_configs: Dict[str, Tuple[dict, dict, float]] = {}
         app[AppKeys.TASK_MANAGER].ensure_future(
-            periodically_call(10, update_envoy_configs, app[AppKeys.DB], k8s_client)
+            periodically_call(10, update_envoy_configs, app[AppKeys.DB], k8s_client, last_applied_envoy_configs)
         )
         app[AppKeys.TASK_MANAGER].ensure_future(periodically_call(10, cleanup_expired_namespaces, app[AppKeys.DB]))
 
