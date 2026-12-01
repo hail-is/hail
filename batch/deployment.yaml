@@ -232,10 +232,8 @@ spec:
 {% endif %}
          - name: HAIL_SHA
            value: "{{ code.sha }}"
-{% if scope != "test" %}
          - name: HAIL_SHOULD_PROFILE
-           value: "1"
-{% endif %}
+           value: "0"
          - name: HAIL_SCOPE
            value: "{{ scope }}"
 {% if deploy %}
@@ -441,10 +439,8 @@ spec:
 {% endif %}
          - name: HAIL_SHA
            value: "{{ code.sha }}"
-{% if scope != "test" %}
          - name: HAIL_SHOULD_PROFILE
-           value: "1"
-{% endif %}
+           value: "0"
          - name: HAIL_SCOPE
            value: "{{ scope }}"
 {% if deploy %}
