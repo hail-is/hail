@@ -1,8 +1,10 @@
+import gc
 import os
 import signal
 import subprocess
 import sys
 import textwrap
+import weakref
 
 import pytest
 
@@ -59,26 +61,32 @@ def test_close_fses_logs_instead_of_raising(monkeypatch, caplog):
     assert fses.pop_all() == []
 
 
-def test_a_forked_child_drops_the_parents_fses_without_closing_them(fake_fses):
+def test_a_forked_child_keeps_the_parents_fses_without_using_or_closing_them(fake_fses):
     hfs.exists('gs://bucket/a')
-    parents_fs = fake_fses[None]
+    parents_fs = weakref.ref(fake_fses[None])
 
     pid = os.fork()
     if pid == 0:
         signal.alarm(5)
         try:
-            os._exit(0 if fake_fses.pop_all() == [] and not parents_fs.closed else 1)
+            # Freeing an inherited FS runs aiohttp finalizers that warn and write to the parent's sockets.
+            gc.collect()
+            inherited = parents_fs()
+            os._exit(0 if fake_fses.pop_all() == [] and inherited is not None and not inherited.closed else 1)
         finally:
             os._exit(1)
     _, status = os.waitpid(pid, 0)
     assert os.waitstatus_to_exitcode(status) == 0
-    assert fake_fses[None] is parents_fs
+    assert fake_fses[None] is parents_fs()
 
 
 def test_fses_are_closed_when_the_interpreter_exits():
     script = textwrap.dedent("""
+        import asyncio
+
         import hailtop.fs as hfs
         from hailtop.fs import fs_utils
+        from hailtop.utils import async_to_blocking
 
         class PrintingFS:
             def __init__(self, **kwargs):
@@ -88,6 +96,8 @@ def test_fses_are_closed_when_the_interpreter_exits():
                 return True
 
             def close(self):
+                # Real FSes close on the Hail event loop, so it must still run work at exit.
+                async_to_blocking(asyncio.sleep(0))
                 print('closed', flush=True)
 
         fs_utils._fses._fs_constructor = PrintingFS

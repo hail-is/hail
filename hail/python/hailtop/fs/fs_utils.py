@@ -13,6 +13,7 @@ from .stat_result import FileListEntry
 log = logging.getLogger('hailtop.fs')
 
 _fses = GCSRequesterPaysFSCache(fs_constructor=RouterFS)
+_inherited_fses: List[RouterFS] = []
 
 
 def _close_fses() -> None:
@@ -26,14 +27,17 @@ def _close_fses() -> None:
             log.exception('failed to close a hailtop.fs filesystem at exit')
 
 
-def _forget_fses_after_fork() -> None:
-    # A forked child's FSes belong to the parent's event loop, so the child can neither use nor close them.
-    _fses.pop_all()
+def _set_aside_fses_after_fork() -> None:
+    # A forked child's FSes belong to the parent's event loop, so the child can neither use nor close
+    # them. Keeping them referenced also stops their finalizers from running in a child that exits with
+    # os._exit, as multiprocessing workers do; those finalizers warn about unclosed sessions and shut
+    # down TLS connections the parent is still using.
+    _inherited_fses.extend(_fses.pop_all())
 
 
 atexit.register(_close_fses)
 if hasattr(os, 'register_at_fork'):  # not on Windows
-    os.register_at_fork(after_in_child=_forget_fses_after_fork)
+    os.register_at_fork(after_in_child=_set_aside_fses_after_fork)
 
 
 def open(
