@@ -508,6 +508,13 @@ class Pretty(
           val x = ir.asInstanceOf[ArraySort]
           FastSeq(prettyName(x.left), prettyName(x.right))
         }
+      case Tag.ArrayMaximalIndependentSet =>
+        ir.asInstanceOf[ArrayMaximalIndependentSet].tieBreaker match {
+          case Some((left, right, _)) if !elideBindings =>
+            FastSeq(prettyBooleanLiteral(true), prettyName(left), prettyName(right))
+          case tieBreaker =>
+            single(prettyBooleanLiteral(tieBreaker.isDefined))
+        }
       case Tag.ArrayRef =>
         single(s"${ir.asInstanceOf[ArrayRef].errorID}")
       case Tag.LowerBoundOnOrderedCollection =>
@@ -1042,6 +1049,9 @@ class Pretty(
           if (i == 1) some()
           else None
         case ArraySort(_, left, right, _) =>
+          if (i == 1) some(left -> "l", right -> "r")
+          else None
+        case ArrayMaximalIndependentSet(_, Some((left, right, _))) =>
           if (i == 1) some(left -> "l", right -> "r")
           else None
         case BlockMatrixMap(_, eltName, _, _) =>

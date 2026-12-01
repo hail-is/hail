@@ -31,6 +31,8 @@ import is.hail.variant.BuiltinLoci.{builtin, tlocus}
 import scala.collection.immutable.ArraySeq
 import scala.collection.mutable
 
+import java.util.regex.Pattern
+
 import org.apache.spark.sql.Row
 import org.json4s.Formats
 import org.json4s.jackson.{JsonMethods, Serialization}
@@ -3508,7 +3510,45 @@ class IRSuite {
       filterIR(st)(_ => b) -> ArraySeq(st),
       flatMapIR(sta)(ToStream(_)) -> ArraySeq(sta),
       foldIR(st, I32(0))((_, v) => v) -> ArraySeq(st),
-      StreamFold2(foldIR(st, I32(0))((_, v) => v)) -> ArraySeq(st),
+      StreamFold2(foldIR(st, I32(0))((_, v) => v)) -> ArraySeq(st), {
+        val kv = TStruct("k" -> TInt32, "v" -> TString)
+        val kvs = Ref(freshName(), TStream(kv))
+        val curKey = Ref(freshName(), TStruct("k" -> TInt32))
+        val curVals = Ref(freshName(), TArray(kv))
+        StreamZipJoin(
+          FastSeq(kvs, kvs),
+          FastSeq("k"),
+          curKey.name,
+          curVals.name,
+          MakeTuple.ordered(FastSeq(curKey, curVals)),
+        ) -> ArraySeq(kvs)
+      }, {
+        val kv = TStruct("k" -> TInt32, "v" -> TString)
+        val ctxRef = Ref(freshName(), TInt32)
+        val curKey = Ref(freshName(), TStruct("k" -> TInt32))
+        val curVals = Ref(freshName(), TArray(kv))
+        StreamZipJoinProducers(
+          a,
+          ctxRef.name,
+          MakeStream(FastSeq(MakeStruct(FastSeq("k" -> ctxRef, "v" -> str))), TStream(kv)),
+          FastSeq("k"),
+          curKey.name,
+          curVals.name,
+          MakeTuple.ordered(FastSeq(curKey, curVals)),
+        ) -> ArraySeq(a)
+      }, {
+        val edges = Ref(freshName(), TArray(TTuple(TInt32, TInt32)))
+        val tl = Ref(freshName(), TTuple(TInt32))
+        val tr = Ref(freshName(), TTuple(TInt32))
+        ArrayMaximalIndependentSet(
+          edges,
+          Some((
+            tl.name,
+            tr.name,
+            Cast(GetTupleElement(tl, 0) - GetTupleElement(tr, 0), TFloat64),
+          )),
+        ) -> ArraySeq(edges)
+      },
       streamScanIR(st, I32(0))((_, v) => v) -> ArraySeq(st),
       StreamWhiten(whitenStream, "newChunk", "prevWindow", 1, 1, 1, 1, false) -> ArraySeq(
         whitenStream
@@ -3570,6 +3610,8 @@ class IRSuite {
       AggFilter(True(), I32(0), false) -> (_.createAgg),
       aggExplodeIR(NA(TStream(TInt32)))(_ => I32(0)) -> (_.createAgg),
       AggGroupBy(True(), I32(0), false) -> (_.createAgg),
+      aggArrayPerElement(a, knownLength = Some(I32(2)))((elt, idx) => collect(elt + idx)) ->
+        (_.createAgg.bindAgg(a.name, a.typ)),
       ApplyAggOp(Collect())(I32(0)) -> (_.createAgg),
       ApplyAggOp(CallStats(), I32(2))(call) -> (_.createAgg.bindAgg(
         call.name,
@@ -3973,6 +4015,29 @@ class IRSuite {
     val x2 = IRParser.parse_value_ir(ctx, s, refMap)
     assert(x2 == x)
   }
+
+  @Test def testParserKeepsEvalAndAggBindingsOfOneNameApart(implicit ctx: ExecuteContext): Unit = {
+    val x = Name("x")
+    val y = Ref(Name("y"), TInt32)
+    val block = Block(
+      FastSeq(
+        Binding(x, Str("a")),
+        Binding(x, I32(1), Scope.AGG),
+        Binding(y.name, Ref(x, TInt32), Scope.AGG),
+      ),
+      maketuple(Ref(x, TString), ApplyAggOp(Collect())(y)),
+    )
+    testValueIRParser(block, BindingEnv.empty[Type].createAgg)
+  }
+
+  def testParserRejects() = ArraySeq(
+    ("(Ref x)", "unbound ref `x`"),
+    ("(Recur f (I32 0))", "unbound loop `f`"),
+  )
+
+  @ParameterizedTest
+  def testParserRejects(src: String, msg: String)(implicit ctx: ExecuteContext): Unit =
+    interceptFatal(Pattern.quote(msg))(IRParser.parse_value_ir(ctx, src))
 
   // A relational writer names the reference genomes it writes, as types do, and reads them back as
   // the reference genomes in scope.
