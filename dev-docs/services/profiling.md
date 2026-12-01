@@ -17,9 +17,8 @@ The wiring lives in `gear/gear/profiling.py` (`install_profiler_if_requested`), 
 | `batch-driver` | `batch-driver` | `batch-driver` | Recreate |
 | `batch` | `batch` | `batch` | RollingUpdate |
 | `auth` | `auth` | `auth` | RollingUpdate |
+| `auth-driver` | `auth-driver` | `auth-driver` | Recreate |
 | `ci` | `ci` | `ci` | RollingUpdate |
-
-`auth-driver` does not call the profiler hook and does not set the variable.
 
 ## Enable
 

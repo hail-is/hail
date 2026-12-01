@@ -6,7 +6,11 @@ configure_logging()
 
 import asyncio
 
+from gear.profiling import install_profiler_if_requested
+
 from .driver import async_main
+
+install_profiler_if_requested('auth-driver')
 
 loop = asyncio.new_event_loop()
 asyncio.set_event_loop(loop)
