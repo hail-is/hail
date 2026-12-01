@@ -7,6 +7,7 @@ import { BatchActionDialog, type BatchAction } from './BatchActionDialog';
 import { AutoRefreshBar } from '../../shared/AutoRefreshBar';
 import { SpinnerIcon } from '../../shared/SpinnerIcon';
 import { formatDuration, formatTimestamp } from '../../shared/timeUtils';
+import { useNow } from '../../shared/useNow';
 import { QueryBuilder } from '../../shared/QueryBuilder';
 import { JOB_LIST_STATES, jobListQueryFields } from '../../shared/queryFields';
 import { jobListFilterText } from '../../shared/querySyntax';
@@ -112,6 +113,25 @@ function wallClockMs(job: JobListEntry): number | null {
   return job.start_time != null && job.end_time != null ? job.end_time - job.start_time : null;
 }
 
+// A running job's time since its first attempt started, counting up, next to the spinner.
+function ElapsedSoFar({ startMs }: { startMs: number }): JSX.Element {
+  const now = useNow(1000);
+  return (
+    <span className="inline-flex items-center gap-1" title="So far (still running)">
+      {formatDuration(Math.max(0, now - startMs))}
+      <SpinnerIcon className="text-zinc-400" />
+    </span>
+  );
+}
+
+function TotalDurationCell({ job }: { job: JobListEntry }): JSX.Element {
+  const total = wallClockMs(job);
+  if (total == null && job.state === 'Running' && job.start_time != null) {
+    return <td className="hidden lg:table-cell font-light"><ElapsedSoFar startMs={job.start_time} /></td>;
+  }
+  return <DurationCell ms={total} running={job.state === 'Running'} />;
+}
+
 function DurationCell({ ms, running }: { ms: number | null; running: boolean }): JSX.Element {
   return (
     <td className="hidden lg:table-cell font-light">
@@ -149,7 +169,7 @@ function JobRow({ basePath, batchId, job }: { basePath: string; batchId: string;
       <td className="hidden lg:table-cell font-light">
         {job.exit_code ?? (job.state === 'Running' ? <SpinnerIcon className="text-zinc-400" /> : <span className="text-zinc-400">--</span>)}
       </td>
-      <DurationCell ms={wallClockMs(job)} running={job.state === 'Running'} />
+      <TotalDurationCell job={job} />
       <DurationCell ms={job.latest_attempt_duration} running={job.state === 'Running'} />
       <td className="hidden md:table-cell font-light">
         {job.cost != null ? <CostDisplay cost={job.cost} /> : <span className="text-zinc-400">--</span>}
