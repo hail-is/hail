@@ -103,6 +103,8 @@ def test_fses_are_closed_when_the_interpreter_exits():
         fs_utils._fses._fs_constructor = PrintingFS
         hfs.exists('gs://bucket/a')
         hfs.exists('gs://bucket/a', requester_pays_config='my-project')
+        # As in real use, the Hail loop's thread is already running when the interpreter exits.
+        async_to_blocking(asyncio.sleep(0))
     """)
     result = subprocess.run([sys.executable, '-c', script], capture_output=True, text=True, timeout=15, check=False)
     assert result.returncode == 0, result.stderr
