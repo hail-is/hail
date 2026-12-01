@@ -1,5 +1,6 @@
 package is.hail.expr.ir
 
+import is.hail.collection.FastSeq
 import is.hail.expr.ir.defs._
 
 import org.junit.jupiter.api.Test
@@ -36,6 +37,11 @@ class ExistsSuite {
 
   @Test def testScanAggFoldIsNotAggResult(): Unit = {
     val ir = aggFoldIR(I32(0), isScan = true)(_ + 1)(_ + _)
-    assert(!IsAggResult(ir))
+    assert(!Contains.reads(ir, isScan = false))
+  }
+
+  @Test def testContainsAggInUnusedAggBinding(): Unit = {
+    val ir = Block(FastSeq(Binding(freshName(), I32(0), Scope.AGG)), I32(1))
+    assert(ContainsAgg(ir))
   }
 }
