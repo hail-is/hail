@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import type { Batch } from '../../shared/batchApi';
 import { costByCategory, hasFieldTerm, jobCountBreakdown, withFieldTerm } from './batchModels';
 import { BatchStateIcon } from './StateIcon';
@@ -14,19 +14,11 @@ import { batchQueryFields } from '../../shared/queryFields';
 import { qLineSyntax } from '../../shared/querySyntax';
 import { defaultBatchQuery, useBatchList } from '../hooks/useBatchList';
 import { formatDuration } from '../../shared/timeUtils';
+import { useNow } from '../../shared/useNow';
 
 interface Props {
   basePath: string;
   username: string;
-}
-
-function useNow(intervalMs: number): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = setInterval(() => { setNow(Date.now()); }, intervalMs);
-    return () => { clearInterval(id); };
-  }, [intervalMs]);
-  return now;
 }
 
 function parseIso(iso: string | null | undefined): number | null {
