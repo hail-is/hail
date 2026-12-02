@@ -112,11 +112,15 @@ function TimingTooltip({ active, payload }: TooltipContentProps<ValueType, NameT
     <div className="bg-white border rounded shadow px-2 py-1 text-xs">
       <div className="font-semibold">{row.label} <span className="font-normal text-zinc-400">(job {row.jobId})</span></div>
       {row.segments.map((seg, i) => (
-        <div key={seg.startMs}>
-          {row.segments.length > 1 ? `Attempt ${i + 1}: ` : ''}
-          {formatTimestamp(seg.startMs)} → {seg.ongoing ? 'now' : formatTimestamp(seg.endMs)}
-          {' '}({formatDuration(seg.endMs - seg.startMs)}, {seg.outcome === 'Retried' ? (seg.reason ?? 'retried') : seg.outcome})
-          {seg.costPerHour != null && <span className="text-zinc-400"> · ${seg.costPerHour.toFixed(4)}/hr</span>}
+        <div key={seg.startMs} className="mt-0.5">
+          <div>
+            {row.segments.length > 1 ? `Attempt ${i + 1}: ` : ''}
+            {formatDuration(seg.endMs - seg.startMs)}, {seg.outcome === 'Retried' ? (seg.reason ?? 'retried') : seg.outcome}
+            {seg.costPerHour != null && <span className="text-zinc-400"> · ${seg.costPerHour.toFixed(4)}/hr</span>}
+          </div>
+          <div className="text-zinc-500">
+            {formatTimestamp(seg.startMs)} → {seg.ongoing ? 'now' : formatTimestamp(seg.endMs)}
+          </div>
         </div>
       ))}
     </div>
