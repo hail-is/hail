@@ -4033,11 +4033,23 @@ class IRSuite {
   def testParserRejects() = ArraySeq(
     ("(Ref x)", "unbound ref `x`"),
     ("(Recur f (I32 0))", "unbound loop `f`"),
+    ("(I32 1))", "Unexpected trailing punctuation ')'"),
+    ("(I32 1) x", "Unexpected trailing identifier 'x'"),
+    ("(I32 1) #", "Unexpected character '#'"),
   )
 
   @ParameterizedTest
   def testParserRejects(src: String, msg: String)(implicit ctx: ExecuteContext): Unit =
     interceptFatal(Pattern.quote(msg))(IRParser.parse_value_ir(ctx, src))
+
+  def testParserAccepts() = ArraySeq(
+    ("(I32 1) \n", I32(1)),
+    ("(F32 1.0000000596046448)", F32(1.0f)),
+  )
+
+  @ParameterizedTest
+  def testParserAccepts(src: String, expected: IR)(implicit ctx: ExecuteContext): Unit =
+    assert(IRParser.parse_value_ir(ctx, src) == expected)
 
   // A relational writer names the reference genomes it writes, as types do, and reads them back as
   // the reference genomes in scope.
