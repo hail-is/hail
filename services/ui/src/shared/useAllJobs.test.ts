@@ -148,4 +148,12 @@ describe('useAllJobs', () => {
     const { result } = renderHookWithClient(() => useAllJobs(createHailApi('/batch'), 7, { recursive: true }));
     await waitFor(() => { expect(result.current.jobs).toEqual([]); });
   });
+
+  it('fetches no blocks when the range is wider than maxRangeWidth', async () => {
+    fetchMock.mockImplementation(() => ok(response([], null, range(1, 1001, 1002))));
+    const { result } = renderHookWithClient(() => useAllJobs(createHailApi('/batch'), 7, { recursive: true }, { maxRangeWidth: 1000 }));
+    await waitFor(() => { expect(result.current.tooLarge).toBe(true); });
+    expect(result.current.jobs).toBeNull();
+    expect(calls()).toHaveLength(1);
+  });
 });
