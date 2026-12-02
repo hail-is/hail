@@ -112,7 +112,10 @@ column range of each column block.
 The logical contract is an **Arrow schema**. Every data file is a Parquet file
 whose schema is the Parquet translation of that Arrow schema. Hail-specific types
 are expressed as Arrow extension types (section 5). A reader recovers every Hail
-type from the Arrow schema alone. The manifest stores no Hail type strings.
+type from the Arrow schema. The one thing it looks up elsewhere is the
+definition of a locus type's reference genome: `reference_genomes` (section 3)
+for a non-builtin genome, and the reader's own definition for a builtin one. The
+manifest stores no Hail type strings.
 
 ## 2. Directory layout
 
@@ -204,6 +207,18 @@ A matrix table (`"kind": "matrix_table"`) also has:
 
 Field rules:
 
+- **`format`**: `"hail-columnar"`. Readers MUST reject any other value.
+- **`version`**: the version of this spec that the writer followed, as
+  `"<major>.<minor>"`. Readers MUST reject a version they don't implement.
+  Versions `0.x` make no compatibility guarantee, so a reader that implements
+  `0.1` MUST reject every other version, including other `0.x` versions.
+- **`kind`**: `"table"` or `"matrix_table"`. Readers MUST reject any other value.
+  The first example above lists every field of a table's JSON root. A matrix
+  table's JSON root has those fields and `cols` and `entries`, and its
+  `internal_fields` has the three names shown in the second example.
+- Readers MUST check `format` and `version` before any other field, so that a
+  manifest written to another version is rejected for its version and not for
+  the fields that version added or removed.
 - **`schema`**: the Arrow schema of that component's data files, including the
   internal fields. It is serialized as an encapsulated Arrow IPC `Schema` message
   and base64-encoded (RFC 4648 section 4: standard alphabet, with padding). The
@@ -289,10 +304,10 @@ One row per row partition, ordered by `partition_index`.
 
 | Field | Arrow type | Present when | Notes |
 |---|---|---|---|
-| `partition_index` | `int32`, non-null | always | 0, 1, 2, ... |
+| `partition_index` | `int32`, non-null | always | 0, 1, 2, ...; less than 2^23 (section 4.2) |
 | `start` | struct of the key fields, nullable | `rows.key` is non-empty | key of the partition's first row |
 | `end` | struct of the key fields, nullable | `rows.key` is non-empty | key of the partition's last row |
-| `row_count` | `int64`, non-null | always | |
+| `row_count` | `int64`, non-null | always | at most 2^40 (section 4.2) |
 | `file` | `struct<path: utf8, container: utf8>`, non-null | always | the partition's row file |
 
 `start` and `end` are absent for an unkeyed table, rather than empty, because
@@ -332,8 +347,9 @@ col_count)`. `col_start` is 0 for block 0, and for every later block it is the
 previous block's `col_start + col_count`, so the blocks are in ascending order
 and contiguous. The number of columns is the sum of `col_count`.
 
-Writers of version `0.1` MUST write exactly one column block. For a matrix table
-with no columns, that block has `col_count` 0 and its column file has no rows.
+Writers of version `0.1` MUST write exactly one column block, and `0.x` readers
+MAY reject a matrix table that has more than one. For a matrix table with no
+columns, that block has `col_count` 0 and its column file has no rows.
 
 #### 4.1.3 Entries file table
 
@@ -352,10 +368,12 @@ the same rows as its partition's row file (section 4.3).
 
 ### 4.2 Row files
 
-One per row partition. The fields are:
+One per row partition. Every row file has the schema `rows.schema` (section 3).
+Its fields are:
 
 1. the **Row ID** field (`internal_fields.row_id`): `int64`, non-null;
-2. the row fields, in the row schema's order. These include the key fields.
+2. the table's or matrix table's row fields, in order. These include the key
+   fields.
 
 **Row ID**: `(partition_index << 40) | position_in_partition`, where
 `position_in_partition` starts at 0. Row IDs are unique within the dataset and
@@ -366,16 +384,20 @@ the data with different partitioning changes them. This limits a dataset to
 ### 4.3 Entry files (dense layout)
 
 One per (row partition, column block). An entry file MUST contain exactly the same
-rows, in the same order, as its partition's row file. Let *n* be the column
-block's `col_count` (section 4.1.2). The fields are:
+rows, in the same order, as its partition's row file. Every entry file has the
+schema `entries.schema` (section 3). Let *n* be the column block's `col_count`
+(section 4.1.2). The schema's fields are:
 
 1. the **Row ID** field: `int64`, non-null, equal to the row file's Row ID for the
    same row;
 2. the entry validity field (`internal_fields.entry_valid`): `list<bool>`. The
    list is non-null and has exactly *n* elements, each non-null;
-3. one field per entry field, in the entry schema's order. Each is a `list<T>`,
+3. one field per entry field of the matrix table, in order. Each is a `list<T>`,
    where `T` is the entry field's Arrow type (section 5). The list is non-null and
    has exactly *n* elements. The elements are nullable.
+
+A reader recovers the type of each entry field from the element type of its
+list.
 
 The element at list position *j* belongs to column `col_start + j`.
 
@@ -387,11 +409,12 @@ The element at list position *j* belongs to column `col_start + j`.
 ### 4.4 Column files
 
 One per column block. A column file has one row per column of its block, in
-column-index order. The fields are:
+column-index order. Every column file has the schema `cols.schema` (section 3).
+Its fields are:
 
 1. the column index field (`internal_fields.col_idx`): `int32`, non-null, equal to
    the column's index, which is the block's `col_start` plus the row's position;
-2. the column fields, in the column schema's order.
+2. the matrix table's column fields, in order.
 
 The column index field lets generic engines join an entry's list position, plus
 its column block's `col_start`, to the column's fields. It also guarantees that
@@ -399,8 +422,9 @@ the file has at least one field.
 
 ### 4.5 Globals file
 
-Exactly one row, holding the global fields. It is omitted when the global struct
-has no fields (see `globals.file` in section 3).
+The globals file has the schema `globals.schema` (section 3) and exactly one row,
+holding the global fields. It is omitted when the global struct has no fields
+(see `globals.file` in section 3).
 
 ### 4.6 Parquet requirements
 
@@ -427,7 +451,7 @@ These apply to every data file and every file table:
 - Within a row partition, the row file and all of its entry files MUST have
   identical row-group boundaries: the same number of row groups, with the same row
   count in each.
-- **Leaf cap:** within any row group, no single leaf field of an entry file may
+- **Leaf cap:** within any row group, a leaf field of an entry file MUST NOT
   hold more than 2^30 values. Leaf values for an entry field are counted as rows ×
   *n* for a primitive `T`, and more for nested `T` such as `list<int32>`. This
   keeps every row group readable by Arrow readers that use 32-bit list offsets.
