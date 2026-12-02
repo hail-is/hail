@@ -16,7 +16,7 @@ function job(id: number, state: JobState, attempts: JobListAttempt[], name: stri
 describe('buildTimingRows', () => {
   const jobs = [
     job(2, 'Success', [attempt(5000, 9000), attempt(1000, 3000)]),
-    job(1, 'Running', [attempt(2000, null)], null),
+    job(1, 'Running', [attempt(4000, null)], null),
     job(3, 'Ready', []),
   ];
 
@@ -54,8 +54,14 @@ describe('buildTimingRows', () => {
     expect(ends.get(7)).toEqual([50, 10_000]);
   });
 
-  it('orders jobs that started together by name', () => {
-    const rows = buildTimingRows([job(1, 'Success', [attempt(5, 6)], 'b'), job(2, 'Success', [attempt(5, 6)], 'a')], true, 10);
-    expect(rows.map((r) => r.label)).toEqual(['a', 'b']);
+  it('orders jobs that started within a second of each other by name, numbers compared as numbers', () => {
+    const rows = buildTimingRows([
+      job(1, 'Success', [attempt(5, 6)], 'job 10'),
+      job(2, 'Success', [attempt(900, 1000)], 'job 2'),
+      job(3, 'Success', [attempt(1100, 1200)], 'job 1'),
+      job(4, 'Success', [attempt(2500, 2600)], 'job 0'),
+    ], true, 3000);
+    // job 1 is within a second of job 2 but not of job 10, which started the wave.
+    expect(rows.map((r) => r.label)).toEqual(['job 2', 'job 10', 'job 1', 'job 0']);
   });
 });

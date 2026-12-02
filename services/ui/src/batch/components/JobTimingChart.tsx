@@ -42,7 +42,7 @@ export interface TimingRow {
   segments: Segment[];
 }
 
-// One row per job that has started, in order of first start, then name. With `byAttempt`, a segment
+// One row per job that has started, in order of first start (see orderRows). With `byAttempt`, a segment
 // per attempt (so the gaps between retries show); otherwise one from the first start to the last
 // end. An attempt with no end time runs to `nowMs` only while it's the running one: an earlier
 // attempt ends when the next starts, and a finished job's last attempt (e.g. cancelled before it
@@ -86,7 +86,30 @@ export function buildTimingRows(jobs: JobListEntry[], byAttempt: boolean, nowMs:
       });
     }
   }
-  return rows.sort((a, b) => a.segments[0].startMs - b.segments[0].startMs || a.label.localeCompare(b.label) || a.jobId - b.jobId);
+  return orderRows(rows);
+}
+
+// Jobs scheduled together start a few milliseconds apart, which isn't a meaningful order.
+const SAME_START_WINDOW_MS = 1000;
+
+const byName = (a: TimingRow, b: TimingRow) =>
+  a.label.localeCompare(b.label, undefined, { numeric: true }) || a.jobId - b.jobId;
+
+// By start time, but rows starting within SAME_START_WINDOW_MS of the first in their wave are
+// ordered by name (numbers in names compare as numbers: "job 2" before "job 10").
+function orderRows(rows: TimingRow[]): TimingRow[] {
+  const byStart = [...rows].sort((a, b) => a.segments[0].startMs - b.segments[0].startMs);
+  const waves: TimingRow[][] = [];
+  let waveStart = -Infinity;
+  for (const row of byStart) {
+    const start = row.segments[0].startMs;
+    if (start - waveStart > SAME_START_WINDOW_MS) {
+      waves.push([]);
+      waveStart = start;
+    }
+    waves[waves.length - 1].push(row);
+  }
+  return waves.flatMap((wave) => wave.sort(byName));
 }
 
 // A stacked bar per row: before each segment, a transparent spacer for the gap since the
