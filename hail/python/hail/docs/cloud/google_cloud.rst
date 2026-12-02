@@ -105,6 +105,29 @@ In order to allow the dataproc cluster to read from them, you can either use ``-
 or use the special ``--requester-pays-allow-annotation-db`` to enable the specific list of buckets that the annotation database
 relies on.
 
+Requester Pays with the Spark backend
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With affected 4.0-series Cloud Storage Connector versions, such as 4.0.6, a
+``storageLayout`` request may fail with ``Bucket is a requester pays bucket
+but no user project provided`` even when you have configured a billing project.
+To bypass the connector's hierarchical namespace check, start Hail with a new
+Spark context and disable native folder handling in the connector:
+
+.. code-block:: python
+
+    import hail as hl
+
+    hl.init(
+        backend='spark',
+        gcs_requester_pays_configuration='my-project',
+        spark_conf={'spark.hadoop.fs.gs.hierarchical.namespace.folders.enable': 'false'},
+    )
+
+Use this workaround for Spark jobs that do not need the connector's native
+hierarchical namespace operations. Keep your Requester Pays billing project
+configured.
+
 .. _vep_dataproc:
 
 Variant Effect Predictor (VEP)
