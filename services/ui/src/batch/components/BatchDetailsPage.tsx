@@ -12,6 +12,7 @@ import { QueryBuilder } from '../../shared/QueryBuilder';
 import { JOB_LIST_STATES, jobListQueryFields } from '../../shared/queryFields';
 import { jobListFilterText } from '../../shared/querySyntax';
 import { useBatchDetails } from '../hooks/useBatchDetails';
+import type { ScanProgress } from '../../shared/useJobList';
 
 interface Props {
   basePath: string;
@@ -177,6 +178,34 @@ function JobRow({ basePath, batchId, job }: { basePath: string; batchId: string;
   );
 }
 
+function ScanFooter({ progress, onStop }: { progress: ScanProgress; onStop: () => void }): JSX.Element {
+  const { found, searched, total, stopped, direction } = progress;
+  const summary = `${searched.toLocaleString()} of ${total.toLocaleString()} job IDs · ${found.toLocaleString()} found`;
+  return (
+    <div className="py-4 flex flex-col items-center gap-2 text-sm text-zinc-500">
+      <div className="w-full max-w-md h-1.5 bg-slate-200 rounded overflow-hidden">
+        <div
+          className={`h-full rounded transition-[width] ${stopped ? 'bg-zinc-400' : 'bg-sky-600'}`}
+          style={{ width: `${total > 0 ? (100 * searched) / total : 0}%` }}
+        />
+      </div>
+      {stopped ? (
+        <span>
+          Stopped after searching {summary}. {direction === 'forward' ? 'Next' : 'Previous'} page continues the search.
+        </span>
+      ) : (
+        <div className="flex items-center gap-2">
+          <SpinnerIcon className="text-sky-600" />
+          <span>Searched {summary}</span>
+          <button type="button" onClick={onStop} className="px-2 py-0.5 bg-slate-200 rounded hover:bg-slate-300">
+            Stop
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
   const {
     batch,
@@ -196,7 +225,12 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
     filter,
     hasPreviousPage,
     hasNextPage,
-    scannedRange,
+    ranOffEnd,
+    scanProgress,
+    stopScan,
+    pageRefreshPaused,
+    rescanning,
+    rescan,
     setSearch,
     goToNextPage,
     goToPreviousPage,
@@ -373,6 +407,17 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
         <div className="flex flex-col w-full lg:basis-3/5">
           <QueryBuilder fields={jobListQueryFields} syntax={filterSyntax} q={filter} onSearch={setSearch} onDirtyChange={setQueryDirty} />
 
+          {ranOffEnd && !jobsLoading && jobs != null && jobs.length > 0 && (
+            <div className="mt-4 px-4 py-2 flex items-center gap-2 bg-slate-100 rounded text-sm text-zinc-600">
+              <svg className="h-4 w-4 flex-shrink-0 text-sky-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+                <circle cx="12" cy="12" r="9" />
+                <path strokeLinecap="round" d="M12 11v5M12 8h.01" />
+              </svg>
+              <span>
+                No matches {ranOffEnd} job ID {(ranOffEnd === 'after' ? jobs[jobs.length - 1] : jobs[0]).job_id.toLocaleString()}.
+              </span>
+            </div>
+          )}
           {jobsError && jobs == null ? (
             <div className="mt-4 text-red-600">Error loading jobs: {jobsError}</div>
           ) : (
@@ -413,16 +458,27 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
             </div>
           )}
 
-          {jobs != null && !jobsLoading && (scannedRange ? (
-            <div className="py-4 text-center text-sm text-zinc-500">
-              {jobs.length === 0 ? 'No matches' : `${jobs.length} ${jobs.length === 1 ? 'match' : 'matches'}`}
-              {' '}between job IDs {scannedRange.from.toLocaleString()} and {scannedRange.to.toLocaleString()}.
-              {scannedRange.direction === 'forward' && hasNextPage && ' Next page continues the search.'}
-              {scannedRange.direction === 'backward' && hasPreviousPage && ' Previous page continues the search.'}
-            </div>
+          {jobsError && jobs != null && (
+            <div className="pt-4 text-center text-sm text-red-600">Error loading more jobs: {jobsError}</div>
+          )}
+          {jobs != null && !jobsLoading && (scanProgress ? (
+            <ScanFooter progress={scanProgress} onStop={stopScan} />
           ) : jobs.length === 0 && (
             <div className="py-4 text-center text-sm text-zinc-500">No jobs on this page.</div>
           ))}
+          {pageRefreshPaused && (
+            <div className="pt-2 flex items-center justify-center gap-2 text-sm text-zinc-500">
+              <span>This page took several searches to fill, so it isn't refreshed automatically.</span>
+              <button
+                type="button"
+                onClick={rescan}
+                disabled={rescanning}
+                className="px-2 py-0.5 bg-slate-200 rounded hover:bg-slate-300 disabled:opacity-50"
+              >
+                {rescanning ? 'Refreshing…' : 'Refresh'}
+              </button>
+            </div>
+          )}
 
           <div className="pt-2 flex w-full justify-end items-center gap-2">
             {totalJobs != null && (
@@ -434,7 +490,7 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
               <button
                 type="button"
                 onClick={goToPreviousPage}
-                disabled={jobsLoading}
+                disabled={jobsLoading || (scanProgress != null && !scanProgress.stopped)}
                 className="px-3 py-1 bg-slate-200 rounded text-sm hover:bg-slate-300 disabled:opacity-50"
               >
                 Previous page
@@ -444,7 +500,7 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
               <button
                 type="button"
                 onClick={goToNextPage}
-                disabled={jobsLoading}
+                disabled={jobsLoading || (scanProgress != null && !scanProgress.stopped)}
                 className="px-3 py-1 bg-slate-200 rounded text-sm hover:bg-slate-300 disabled:opacity-50"
               >
                 Next page
