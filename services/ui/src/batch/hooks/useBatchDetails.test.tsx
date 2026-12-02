@@ -147,6 +147,15 @@ describe('the URL', () => {
     expect(window.location.search).not.toContain('last_job_id');
   });
 
+  it('takes a direction without a start as that end of the batch, so backward alone is the last page', async () => {
+    window.history.replaceState(null, '', '/batches/7?scan_direction=backward');
+    const { result } = renderHookWithClient(() => useBatchDetails('/batch', '7'));
+    await waitFor(() => { expect(result.current.jobs).not.toBeNull(); });
+    const table = jobListCalls().find((p) => p.get('limit') === '50');
+    expect(table?.get('scan_direction')).toBe('backward');
+    expect(table?.has('scan_start_job_id')).toBe(false);
+  });
+
   it('ignores a filter in the URL that is not valid JSON', () => {
     window.history.replaceState(null, '', '/batches/7?filter=state%20%3D%20bad');
     const { result } = renderHookWithClient(() => useBatchDetails('/batch', '7'));
