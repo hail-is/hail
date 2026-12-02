@@ -12,6 +12,8 @@ import { QueryBuilder } from '../../shared/QueryBuilder';
 import { JOB_LIST_STATES, jobListQueryFields } from '../../shared/queryFields';
 import { jobListFilterText } from '../../shared/querySyntax';
 import { useBatchDetails } from '../hooks/useBatchDetails';
+import { rootJobGroup } from '../hooks/useJobGroups';
+import { JobGroupTree } from './JobGroupTree';
 import type { ScanProgress } from '../../shared/useJobList';
 
 interface Props {
@@ -178,6 +180,29 @@ function JobRow({ basePath, batchId, job }: { basePath: string; batchId: string;
   );
 }
 
+type JobsTab = 'list' | 'groups';
+
+const TABS: readonly (readonly [JobsTab, string])[] = [['list', 'Jobs'], ['groups', 'Job groups']];
+
+function TabBar({ tab, onChange }: { tab: JobsTab; onChange: (_t: JobsTab) => void }): JSX.Element {
+  return (
+    <div className="flex gap-4 mb-4 border-b border-zinc-200 text-sm">
+      {TABS.map(([t, label]) => (
+        <button
+          key={t}
+          type="button"
+          onClick={() => { onChange(t); }}
+          className={`pb-1.5 -mb-px border-b-2 cursor-pointer ${
+            tab === t ? 'border-sky-600 text-sky-700 font-medium' : 'border-transparent text-zinc-500 hover:text-zinc-700'
+          }`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function ScanFooter({ progress, onStop }: { progress: ScanProgress; onStop: () => void }): JSX.Element {
   const { found, searched, total, stopped, direction } = progress;
   const summary = `${searched.toLocaleString()} of ${total.toLocaleString()} job IDs · ${found.toLocaleString()} found`;
@@ -208,7 +233,9 @@ function ScanFooter({ progress, onStop }: { progress: ScanProgress; onStop: () =
 
 export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
   const {
+    api,
     batch,
+    pollInterval,
     jobs,
     billingProjectInfo,
     error,
@@ -242,6 +269,14 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
   const [queryDirty, setQueryDirty] = useState(false);
   const [deleted, setDeleted] = useState(false);
   const [confirming, setConfirming] = useState<BatchAction | null>(null);
+  const [tab, setTab] = useState<JobsTab>('list');
+  // A tab is mounted the first time it's opened and kept, so it keeps its state (search, expanded
+  // groups) when hidden; hidden tabs don't poll.
+  const [opened, setOpened] = useState<ReadonlySet<JobsTab>>(() => new Set(['list']));
+  const openTab = (t: JobsTab) => {
+    setTab(t);
+    setOpened((prev) => (prev.has(t) ? prev : new Set(prev).add(t)));
+  };
 
   if (loading) {
     return (
@@ -405,111 +440,125 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
         </div>
 
         <div className="flex flex-col w-full lg:basis-3/5">
-          <QueryBuilder fields={jobListQueryFields} syntax={filterSyntax} q={filter} onSearch={setSearch} onDirtyChange={setQueryDirty} />
-
-          {ranOffEnd && !jobsLoading && jobs != null && jobs.length > 0 && (
-            <div className="mt-4 px-4 py-2 flex items-center gap-2 bg-slate-100 rounded text-sm text-zinc-600">
-              <svg className="h-4 w-4 flex-shrink-0 text-sky-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
-                <circle cx="12" cy="12" r="9" />
-                <path strokeLinecap="round" d="M12 11v5M12 8h.01" />
-              </svg>
-              <span>
-                No matches {ranOffEnd} job ID {(ranOffEnd === 'after' ? jobs[jobs.length - 1] : jobs[0]).job_id.toLocaleString()}.
-              </span>
+          <TabBar tab={tab} onChange={openTab} />
+          {opened.has('groups') && (
+            <div hidden={tab !== 'groups'}>
+              <JobGroupTree
+                api={api}
+                basePath={basePath}
+                batchId={batchId}
+                root={rootJobGroup(batch)}
+                refetchInterval={tab === 'groups' ? pollInterval : false}
+              />
             </div>
           )}
-          {jobsError && jobs == null ? (
-            <div className="mt-4 text-red-600">Error loading jobs: {jobsError}</div>
-          ) : (
-            <div className={`relative flex flex-col mt-4 transition-opacity ${jobsLoading || queryDirty ? 'opacity-50' : ''}`}>
-              {jobsLoading && (
-                <div className="absolute inset-0 flex items-center justify-center z-10 pointer-events-none">
-                  <SpinnerIcon className="h-8 w-8 text-sky-600" />
-                </div>
+          <div hidden={tab !== 'list'} className="flex flex-col">
+            <QueryBuilder fields={jobListQueryFields} syntax={filterSyntax} q={filter} onSearch={setSearch} onDirtyChange={setQueryDirty} />
+
+            {ranOffEnd && !jobsLoading && jobs != null && jobs.length > 0 && (
+              <div className="mt-4 px-4 py-2 flex items-center gap-2 bg-slate-100 rounded text-sm text-zinc-600">
+                <svg className="h-4 w-4 flex-shrink-0 text-sky-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+                  <circle cx="12" cy="12" r="9" />
+                  <path strokeLinecap="round" d="M12 11v5M12 8h.01" />
+                </svg>
+                <span>
+                  No matches {ranOffEnd} job ID {(ranOffEnd === 'after' ? jobs[jobs.length - 1] : jobs[0]).job_id.toLocaleString()}.
+                </span>
+              </div>
+            )}
+            {jobsError && jobs == null ? (
+              <div className="mt-4 text-red-600">Error loading jobs: {jobsError}</div>
+            ) : (
+              <div className={`relative flex flex-col mt-4 transition-opacity ${jobsLoading || queryDirty ? 'opacity-50' : ''}`}>
+                {jobsLoading && (
+                  <div className="absolute inset-0 flex items-center justify-center z-10 pointer-events-none">
+                    <SpinnerIcon className="h-8 w-8 text-sky-600" />
+                  </div>
+                )}
+                <table className="table-auto w-full" id="batch">
+                  <thead>
+                    <tr>
+                      <th rowSpan={2} className="h-12 bg-slate-200 font-light text-md text-left px-4 rounded-tl">ID</th>
+                      <th rowSpan={2} className="h-12 bg-slate-200 font-light text-md text-left rounded-tr md:rounded-tr-none">Name</th>
+                      <th rowSpan={2} className="h-12 bg-slate-200 font-light text-md text-left hidden lg:table-cell">Exit Code</th>
+                      <th colSpan={2} className="pt-2 bg-slate-200 font-light text-md text-left hidden lg:table-cell">Duration</th>
+                      <th rowSpan={2} className="h-12 bg-slate-200 font-light text-md text-left hidden md:table-cell rounded-tr">Cost</th>
+                    </tr>
+                    <tr>
+                      <th
+                        className="pb-2 pr-4 bg-slate-200 font-light text-xs text-zinc-500 text-left hidden lg:table-cell"
+                        title="Wall-clock time of the whole job, including retries"
+                      >
+                        Total
+                      </th>
+                      <th
+                        className="pb-2 pr-4 bg-slate-200 font-light text-xs text-zinc-500 text-left hidden lg:table-cell"
+                        title="Run time of the latest attempt"
+                      >
+                        Last attempt
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="border border-collapse border-slate-50">
+                    {(jobs ?? []).map((job) => <JobRow key={job.job_id} basePath={basePath} batchId={batchId} job={job} />)}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {jobsError && jobs != null && (
+              <div className="pt-4 text-center text-sm text-red-600">Error loading more jobs: {jobsError}</div>
+            )}
+            {jobs != null && !jobsLoading && (scanProgress ? (
+              <ScanFooter progress={scanProgress} onStop={stopScan} />
+            ) : jobs.length === 0 && (
+              <div className="py-4 text-center text-sm text-zinc-500">No jobs on this page.</div>
+            ))}
+            {pageRefreshPaused != null && (
+              <div className="pt-2 flex items-center justify-center gap-2 text-sm text-zinc-500">
+                <span>
+                  {pageRefreshPaused === 'stopped'
+                    ? "This page's search was stopped, so it isn't refreshed automatically."
+                    : "This page took several searches to fill, so it isn't refreshed automatically."}
+                </span>
+                <button
+                  type="button"
+                  onClick={rescan}
+                  disabled={rescanning}
+                  className="px-2 py-0.5 bg-slate-200 rounded hover:bg-slate-300 disabled:opacity-50"
+                >
+                  {rescanning ? 'Refreshing…' : 'Refresh'}
+                </button>
+              </div>
+            )}
+
+            <div className="pt-2 flex w-full justify-end items-center gap-2">
+              {totalJobs != null && (
+                <span className="mr-auto text-sm text-zinc-500">
+                  {totalJobs.toLocaleString()} {filter ? 'matching ' : ''}{totalJobs === 1 ? 'job' : 'jobs'}
+                </span>
               )}
-              <table className="table-auto w-full" id="batch">
-                <thead>
-                  <tr>
-                    <th rowSpan={2} className="h-12 bg-slate-200 font-light text-md text-left px-4 rounded-tl">ID</th>
-                    <th rowSpan={2} className="h-12 bg-slate-200 font-light text-md text-left rounded-tr md:rounded-tr-none">Name</th>
-                    <th rowSpan={2} className="h-12 bg-slate-200 font-light text-md text-left hidden lg:table-cell">Exit Code</th>
-                    <th colSpan={2} className="pt-2 bg-slate-200 font-light text-md text-left hidden lg:table-cell">Duration</th>
-                    <th rowSpan={2} className="h-12 bg-slate-200 font-light text-md text-left hidden md:table-cell rounded-tr">Cost</th>
-                  </tr>
-                  <tr>
-                    <th
-                      className="pb-2 pr-4 bg-slate-200 font-light text-xs text-zinc-500 text-left hidden lg:table-cell"
-                      title="Wall-clock time of the whole job, including retries"
-                    >
-                      Total
-                    </th>
-                    <th
-                      className="pb-2 pr-4 bg-slate-200 font-light text-xs text-zinc-500 text-left hidden lg:table-cell"
-                      title="Run time of the latest attempt"
-                    >
-                      Last attempt
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="border border-collapse border-slate-50">
-                  {(jobs ?? []).map((job) => <JobRow key={job.job_id} basePath={basePath} batchId={batchId} job={job} />)}
-                </tbody>
-              </table>
+              {hasPreviousPage && (
+                <button
+                  type="button"
+                  onClick={goToPreviousPage}
+                  disabled={jobsLoading || (scanProgress != null && !scanProgress.stopped)}
+                  className="px-3 py-1 bg-slate-200 rounded text-sm hover:bg-slate-300 disabled:opacity-50"
+                >
+                  Previous page
+                </button>
+              )}
+              {hasNextPage && (
+                <button
+                  type="button"
+                  onClick={goToNextPage}
+                  disabled={jobsLoading || (scanProgress != null && !scanProgress.stopped)}
+                  className="px-3 py-1 bg-slate-200 rounded text-sm hover:bg-slate-300 disabled:opacity-50"
+                >
+                  Next page
+                </button>
+              )}
             </div>
-          )}
-
-          {jobsError && jobs != null && (
-            <div className="pt-4 text-center text-sm text-red-600">Error loading more jobs: {jobsError}</div>
-          )}
-          {jobs != null && !jobsLoading && (scanProgress ? (
-            <ScanFooter progress={scanProgress} onStop={stopScan} />
-          ) : jobs.length === 0 && (
-            <div className="py-4 text-center text-sm text-zinc-500">No jobs on this page.</div>
-          ))}
-          {pageRefreshPaused != null && (
-            <div className="pt-2 flex items-center justify-center gap-2 text-sm text-zinc-500">
-              <span>
-                {pageRefreshPaused === 'stopped'
-                  ? "This page's search was stopped, so it isn't refreshed automatically."
-                  : "This page took several searches to fill, so it isn't refreshed automatically."}
-              </span>
-              <button
-                type="button"
-                onClick={rescan}
-                disabled={rescanning}
-                className="px-2 py-0.5 bg-slate-200 rounded hover:bg-slate-300 disabled:opacity-50"
-              >
-                {rescanning ? 'Refreshing…' : 'Refresh'}
-              </button>
-            </div>
-          )}
-
-          <div className="pt-2 flex w-full justify-end items-center gap-2">
-            {totalJobs != null && (
-              <span className="mr-auto text-sm text-zinc-500">
-                {totalJobs.toLocaleString()} {filter ? 'matching ' : ''}{totalJobs === 1 ? 'job' : 'jobs'}
-              </span>
-            )}
-            {hasPreviousPage && (
-              <button
-                type="button"
-                onClick={goToPreviousPage}
-                disabled={jobsLoading || (scanProgress != null && !scanProgress.stopped)}
-                className="px-3 py-1 bg-slate-200 rounded text-sm hover:bg-slate-300 disabled:opacity-50"
-              >
-                Previous page
-              </button>
-            )}
-            {hasNextPage && (
-              <button
-                type="button"
-                onClick={goToNextPage}
-                disabled={jobsLoading || (scanProgress != null && !scanProgress.stopped)}
-                className="px-3 py-1 bg-slate-200 rounded text-sm hover:bg-slate-300 disabled:opacity-50"
-              >
-                Next page
-              </button>
-            )}
           </div>
         </div>
       </div>

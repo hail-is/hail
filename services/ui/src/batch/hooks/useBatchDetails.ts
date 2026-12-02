@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { batchQueryKeys, createHailApi } from '../../shared/batchApi';
 import type {
-  Batch, BillingProject, JobListEntry, JobListInclude, JobListParams, ScanDirection,
+  Batch, BillingProject, HailApi, JobListEntry, JobListInclude, JobListParams, ScanDirection,
 } from '../../shared/batchApi';
 import { createJobListFilterSyntax, parseJobListFilter } from '../../shared/querySyntax';
 import type { QuerySyntax } from '../../shared/querySyntax';
@@ -11,7 +11,10 @@ import { useFillingJobListPage, useJobListCount } from '../../shared/useJobList'
 import type { ScanProgress } from '../../shared/useJobList';
 
 export interface UseBatchDetailsResult {
+  api: HailApi;
   batch: Batch | null;
+  // For other views of the batch: how often to poll, or false once it's complete or auto-refresh is off.
+  pollInterval: number | false;
   jobs: JobListEntry[] | null;
   // Jobs matching the filter, or null if unknown (still loading, or too many to count cheaply).
   totalJobs: number | null;
@@ -205,7 +208,9 @@ export function useBatchDetails(basePath: string, batchId: string): UseBatchDeta
   }, [api, batchId]);
 
   return {
+    api,
     batch,
+    pollInterval: live ? REFRESH_INTERVAL_MS : false,
     jobs: jobsQuery.jobs,
     totalJobs: countQuery.data ?? null,
     billingProjectInfo: billingProjectQuery.data ?? null,
