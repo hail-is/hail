@@ -2568,3 +2568,4 @@ async def test_job_list_filter_fits_the_request_line(async_client: AioBatchClien
     with pytest.raises(httpx.ClientResponseError) as e:
         await async_client._get(path, params={**params, 'filter': filter_of(2049)})
     assert e.value.status == 400 and 'bytes' in str(e.value), str(e.value)
+
