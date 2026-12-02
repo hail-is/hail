@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { batchQueryKeys, createHailApi } from '../../shared/batchApi';
 import type {
-  Batch, BillingProject, JobListEntry, JobListInclude, JobListPageLink, JobListParams,
+  Batch, BillingProject, JobListEntry, JobListInclude, JobListParams, ScanDirection,
 } from '../../shared/batchApi';
 import { createJobListFilterSyntax, parseJobListFilter } from '../../shared/querySyntax';
 import type { QuerySyntax } from '../../shared/querySyntax';
@@ -44,8 +44,9 @@ const TABLE_INCLUDE: JobListInclude[] = ['start_time', 'end_time', 'exit_code', 
 
 interface PageState {
   filter: string;
-  // Absent: the first page.
-  start: JobListPageLink | null;
+  // Absent: the first page. A direction without a start job id starts from that end of the
+  // batch, so `backward` alone is the last page.
+  start: { scan_start_job_id?: number; scan_direction: ScanDirection } | null;
 }
 
 function readPageFromUrl(syntax: QuerySyntax): PageState {
@@ -54,8 +55,9 @@ function readPageFromUrl(syntax: QuerySyntax): PageState {
   const filter = syntax.validate(rawFilter) == null ? syntax.normalize(rawFilter) : '';
   const startS = params.get('scan_start_job_id');
   const direction = params.get('scan_direction');
-  const start: JobListPageLink | null = startS != null && /^\d+$/.test(startS) && (direction === 'forward' || direction === 'backward')
-    ? { scan_start_job_id: Number(startS), scan_direction: direction }
+  const startId = startS != null && /^\d+$/.test(startS) ? Number(startS) : undefined;
+  const start: PageState['start'] = direction === 'forward' || direction === 'backward'
+    ? { scan_start_job_id: startId, scan_direction: direction }
     : null;
   return { filter, start };
 }
@@ -66,11 +68,11 @@ function syncUrl({ filter, start }: PageState): void {
   params.delete('q');
   params.delete('last_job_id');
   if (filter) params.set('filter', filter); else params.delete('filter');
+  if (start?.scan_start_job_id != null) params.set('scan_start_job_id', String(start.scan_start_job_id));
+  else params.delete('scan_start_job_id');
   if (start) {
-    params.set('scan_start_job_id', String(start.scan_start_job_id));
     params.set('scan_direction', start.scan_direction);
   } else {
-    params.delete('scan_start_job_id');
     params.delete('scan_direction');
   }
   const search = params.toString();
