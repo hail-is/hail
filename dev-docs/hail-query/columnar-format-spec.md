@@ -619,7 +619,7 @@ Python reaches them only through `hail.ir.TableColumnarWriter`,
 
 ### 7.1 Implemented
 
-For tables, apart from the differences listed in section 7.2.3:
+For tables, apart from the differences listed in section 7.2.4:
 
 - the directory layout, file naming and commit protocol (sections 2 and 2.1);
 - the manifest root for `"kind": "table"` (section 3), including the base64 IPC
@@ -644,7 +644,7 @@ For tables, apart from the differences listed in section 7.2.3:
   reference genome. They are generated with pyarrow alone, and pyarrow
   conformance tests read Hail's output without Hail.
 
-For writing matrix tables, apart from the differences listed in section 7.2.3,
+For writing matrix tables, apart from the differences listed in section 7.2.4,
 all of the above, and:
 
 - the manifest root for `"kind": "matrix_table"` (section 3): `cols`, `entries`
@@ -666,7 +666,7 @@ all of the above, and:
 - a fixture for a matrix table with missing entries and present entries with
   missing fields (section 6).
 
-For reading tables, apart from the differences listed in section 7.2.3:
+For reading tables, apart from the differences listed in section 7.2.4:
 
 - the manifest root, rejecting another format, version, kind or container, and
   missing or unknown fields (section 3). A directory without `manifest.json` is
@@ -702,7 +702,7 @@ table iterates over its row files' footers.
 #### 7.2.2 Row groups
 
 The leaf and byte caps (section 4.6.1) apply only to entry files, and the writer
-enforces them only there. Row files and the columns file end row groups only at
+enforces them only there. Row files and the column file end row groups only at
 the target size, so a nested field whose values encode compactly, such as a list
 of long repeated strings under dictionary encoding, could hold more than 2^30
 values or 2^31 − 1 bytes in one leaf of a row group. Arrow readers with 32-bit
@@ -717,7 +717,7 @@ include it.
 Hail 2 can't read matrix tables (section 7.2.1), so its tests don't read the
 matrix table fixture yet. pyarrow tests do.
 
-#### 7.2.3 File tables
+#### 7.2.4 File tables
 
 The writers don't follow sections 2, 3 and 4.1 for the file tables, the globals
 file and the column file. For tables and matrix tables alike:
