@@ -197,7 +197,7 @@ export function JobTimingChart({ jobs, basePath, batchId }: {
   batchId: number | string;
 }): JSX.Element {
   const [byAttempt, setByAttempt] = useState(true);
-  const [axis, setAxis] = useState<TimeAxisMode>(RELATIVE_TIME);
+  const [axis, setAxis] = useState<TimeAxisMode>(CLOCK_TIME);
   const [expanded, setExpanded] = useState(false);
   const rows = buildTimingRows(jobs, byAttempt, Date.now());
   const openJob = (jobId: number) => { window.open(`${basePath}/batches/${batchId}/jobs/${jobId}`, '_blank'); };
