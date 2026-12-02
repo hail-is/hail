@@ -5,7 +5,8 @@ import { JobTimingChart } from './JobTimingChart';
 
 // One bar per job stops being readable well before the fetch gets expensive.
 export const TIMING_MAX_JOBS = 1000;
-const TIMING_INCLUDE: JobListInclude[] = ['attempts', 'attempts.cost_per_hour'];
+// The job's end_time bounds a finished job's last attempt when the attempt has none.
+const TIMING_INCLUDE: JobListInclude[] = ['end_time', 'attempts', 'attempts.cost_per_hour'];
 
 export function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);

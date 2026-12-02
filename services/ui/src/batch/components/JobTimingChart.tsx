@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import type { TooltipContentProps } from 'recharts';
 import type { NameType, ValueType } from 'recharts/types/component/DefaultTooltipContent';
+import { TERMINAL_JOB_STATES } from '../../shared/batchApi';
 import type { JobListEntry, JobState } from '../../shared/batchApi';
 import { CLOCK_TIME, RELATIVE_TIME, TimeAxisToggle } from '../../shared/timeAxis';
 import type { TimeAxisMode } from '../../shared/timeAxis';
@@ -39,9 +40,11 @@ export interface TimingRow {
   segments: Segment[];
 }
 
-// One row per job that has started, in order of first start. With `byAttempt`, a segment per
-// attempt (so the gaps between retries show); otherwise one from the first start to the last end.
-// Unfinished attempts run to `nowMs`.
+// One row per job that has started, in order of first start, then name. With `byAttempt`, a segment
+// per attempt (so the gaps between retries show); otherwise one from the first start to the last
+// end. An attempt with no end time runs to `nowMs` only while it's the running one: an earlier
+// attempt ends when the next starts, and a finished job's last attempt (e.g. cancelled before it
+// recorded an end) ends with the job, or where it started if the job has no end time either.
 export function buildTimingRows(jobs: JobListEntry[], byAttempt: boolean, nowMs: number): TimingRow[] {
   const rows: TimingRow[] = [];
   for (const job of jobs) {
@@ -49,14 +52,16 @@ export function buildTimingRows(jobs: JobListEntry[], byAttempt: boolean, nowMs:
       .filter((a): a is typeof a & { start_time: number } => a.start_time != null)
       .sort((a, b) => a.start_time - b.start_time);
     if (attempts.length === 0) continue;
+    const finished = TERMINAL_JOB_STATES.includes(job.state);
     const segments: Segment[] = attempts.map((a, i) => {
       const last = i === attempts.length - 1;
+      const fallbackEnd = !last ? attempts[i + 1].start_time : finished ? (job.end_time ?? a.start_time) : nowMs;
       return {
         outcome: last ? job.state : 'Retried',
         reason: last ? null : a.reason,
         costPerHour: a.cost_per_hour,
         startMs: a.start_time,
-        endMs: a.end_time ?? nowMs,
+        endMs: Math.max(a.end_time ?? fallbackEnd, a.start_time),
       };
     });
     const label = job.name ?? `Job ${job.job_id}`;
@@ -77,7 +82,7 @@ export function buildTimingRows(jobs: JobListEntry[], byAttempt: boolean, nowMs:
       });
     }
   }
-  return rows.sort((a, b) => a.segments[0].startMs - b.segments[0].startMs);
+  return rows.sort((a, b) => a.segments[0].startMs - b.segments[0].startMs || a.label.localeCompare(b.label) || a.jobId - b.jobId);
 }
 
 // A stacked bar per row: before each segment, a transparent spacer for the gap since the
