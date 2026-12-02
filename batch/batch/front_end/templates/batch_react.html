@@ -1,6 +1,7 @@
 {% extends "layout.html" %}
 {% block title %}Batch {{ batch_id }}{% endblock %}
 {% block head %}
+<link rel="stylesheet" type="text/css" href="{{ base_path }}/batch/static/compiled-js/batch.css" />
 <script type="module" src="{{ base_path }}/batch/static/compiled-js/batch.js"></script>
 {% endblock %}
 {% block content %}

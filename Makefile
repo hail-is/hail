@@ -242,6 +242,12 @@ batch/batch/front_end/static/compiled-js/batch.js: services/ui/dist/.built
 
 batch-image: batch/batch/front_end/static/compiled-js/batch.js
 
+batch/batch/front_end/static/compiled-js/batch.css: services/ui/dist/.built
+	mkdir -p $(@D)
+	cp services/ui/dist/batch/batch.css $@
+
+batch-image: batch/batch/front_end/static/compiled-js/batch.css
+
 batch/batch/front_end/static/compiled-js/batches.js: services/ui/dist/.built
 	mkdir -p $(@D)
 	cp services/ui/dist/batch/batches.js $@
@@ -370,6 +376,7 @@ run-dev-proxy: ci/ci/static/compiled-js/flaky_tests.js \
     ci/ci/static/compiled-js/pr.js \
     batch/batch/front_end/static/compiled-js/job.js \
     batch/batch/front_end/static/compiled-js/batch.js \
+    batch/batch/front_end/static/compiled-js/batch.css \
     batch/batch/front_end/static/compiled-js/batches.js \
     batch/batch/front_end/static/compiled-js/billing.js \
     batch/batch/driver/static/compiled-js/index.js \
