@@ -289,14 +289,13 @@ Every file table has a `file` field, which names a data file. A data file is
 part of the dataset if and only if a file table lists it, or it is the globals
 file.
 
-The sections below list each file table's fields. A field of the rows file
-table is present only when its "Present when" condition holds, and every field
-of the other two is always present. Writers MUST write exactly the fields that
-are present. Readers MUST reject a file table that lacks one of them or has any
-other field.
+The sections below list each file table's fields. The rows file table has its
+`start` and `end` fields only for a keyed table, and every other field of the
+three file tables is required. Writers MUST write exactly these fields, and
+readers MUST reject a file table that lacks one of them or has any other field.
 
-The manifest records row counts, the number of columns and the column blocks
-only in the file tables.
+Row counts, the number of columns and the column blocks are recorded in the
+file tables.
 
 #### 4.1.1 Rows file table
 
