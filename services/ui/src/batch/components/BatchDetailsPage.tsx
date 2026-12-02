@@ -196,6 +196,7 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
     filter,
     hasPreviousPage,
     hasNextPage,
+    scannedRange,
     setSearch,
     goToNextPage,
     goToPreviousPage,
@@ -412,9 +413,16 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
             </div>
           )}
 
-          {jobs != null && jobs.length === 0 && !jobsLoading && (
+          {jobs != null && !jobsLoading && (scannedRange ? (
+            <div className="py-4 text-center text-sm text-zinc-500">
+              {jobs.length === 0 ? 'No matches' : `${jobs.length} ${jobs.length === 1 ? 'match' : 'matches'}`}
+              {' '}between job IDs {scannedRange.from.toLocaleString()} and {scannedRange.to.toLocaleString()}.
+              {scannedRange.direction === 'forward' && hasNextPage && ' Next page continues the search.'}
+              {scannedRange.direction === 'backward' && hasPreviousPage && ' Previous page continues the search.'}
+            </div>
+          ) : jobs.length === 0 && (
             <div className="py-4 text-center text-sm text-zinc-500">No jobs on this page.</div>
-          )}
+          ))}
 
           <div className="pt-2 flex w-full justify-end items-center gap-2">
             {totalJobs != null && (

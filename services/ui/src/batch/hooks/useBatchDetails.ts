@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { batchQueryKeys, createHailApi } from '../../shared/batchApi';
 import type {
-  Batch, BillingProject, JobListEntry, JobListInclude, JobListParams, ScanDirection,
+  Batch, BillingProject, JobListEntry, JobListInclude, JobListPagination, JobListParams, ScanDirection,
 } from '../../shared/batchApi';
 import { createJobListFilterSyntax, parseJobListFilter } from '../../shared/querySyntax';
 import type { QuerySyntax } from '../../shared/querySyntax';
@@ -27,6 +27,9 @@ export interface UseBatchDetailsResult {
   filter: string;
   hasPreviousPage: boolean;
   hasNextPage: boolean;
+  // Set when the page ended because it ran out of ids to scan rather than filling up (a sparse
+  // filter): the job ids it searched, so a short or empty page can say so.
+  scannedRange: ScannedRange | null;
   setSearch: (_filter: string) => void;
   goToNextPage: () => void;
   goToPreviousPage: () => void;
@@ -77,6 +80,27 @@ function syncUrl({ filter, start }: PageState): void {
   }
   const search = params.toString();
   window.history.replaceState(null, '', search ? `?${search}` : window.location.pathname);
+}
+
+// The job ids a page searched, when it stopped at the scan limit rather than filling up: from the
+// requested start (or that end of the scan range) to just before the link in the scan direction.
+export interface ScannedRange {
+  from: number;
+  to: number;
+  direction: ScanDirection;
+}
+
+export function scannedRange(pagination: JobListPagination, start: PageState['start']): ScannedRange | null {
+  const { min, max } = pagination.scan_range;
+  if (pagination.page_end_reason !== 'scan_size' || min == null || max == null) return null;
+  if ((start?.scan_direction ?? 'forward') === 'forward') {
+    const from = Math.max(start?.scan_start_job_id ?? min, min);
+    const to = pagination.next_page ? pagination.next_page.scan_start_job_id - 1 : max;
+    return to >= from ? { from, to, direction: 'forward' } : null;
+  }
+  const to = Math.min(start?.scan_start_job_id ?? max, max);
+  const from = pagination.previous_page ? pagination.previous_page.scan_start_job_id + 1 : min;
+  return to >= from ? { from, to, direction: 'backward' } : null;
 }
 
 function errorText(e: unknown): string | null {
@@ -192,6 +216,8 @@ export function useBatchDetails(basePath: string, batchId: string): UseBatchDeta
     filter: page.filter,
     hasPreviousPage: previousPage != null,
     hasNextPage: nextPage != null,
+    // Placeholder data is the previous page's, so its range would be for the wrong request.
+    scannedRange: pagination && !jobsQuery.isPlaceholderData ? scannedRange(pagination, page.start) : null,
     setSearch,
     goToNextPage,
     goToPreviousPage,
