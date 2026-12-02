@@ -4,6 +4,7 @@ These read Hail's output with pyarrow, independently of Hail, and check it again
 format specification (``dev-docs/hail-query/columnar-format-spec.md``).
 """
 
+import re
 import secrets
 
 import numpy as np
@@ -21,20 +22,27 @@ from hail.utils.misc import is_committed
 
 from ..columnar_helpers import (
     CUSTOM_REFERENCE_GENOME,
+    FILE_REF,
     MANIFEST_FIELDS,
     TYPE_CASES,
+    UUID,
     assert_has_type,
     assert_same_dataset,
+    column_file,
     corrupt_column_chunks_except,
     corrupt_pages_except,
     custom_reference_genome,
+    data_file_paths,
     data_files,
     decode_schema,
     drop_checksum,
     field,
+    file_table,
+    file_table_path,
     read_manifest,
     read_parquet_file,
     required_by_index,
+    rewrite_file_table,
     rewrite_with_one_row_pages,
     to_python,
 )
@@ -74,13 +82,15 @@ def test_manifest_describes_a_matrix_table():
     assert set(manifest) == MANIFEST_FIELDS | {'cols', 'entries'}
     assert manifest['kind'] == 'matrix_table'
     assert manifest['rows']['key'] == ['row_idx']
-    assert set(manifest['cols']) == {'schema', 'key', 'count', 'file'}
+    assert set(manifest['cols']) == {'schema', 'key', 'distinctly_keyed', 'files'}
     assert manifest['cols']['key'] == ['col_idx']
-    assert manifest['cols']['count'] == 4
-    assert manifest['cols']['file'] == {'path': 'cols.parquet', 'container': 'parquet'}
-    assert set(manifest['entries']) == {'schema', 'layout', 'column_blocks'}
+    assert manifest['cols']['distinctly_keyed'] is True
+    assert set(manifest['entries']) == {'schema', 'layout', 'files'}
     assert manifest['entries']['layout'] == 'dense'
-    assert manifest['entries']['column_blocks'] == [{'start': 0, 'end': 4}]
+    for component in ('rows', 'cols', 'entries'):
+        files = manifest[component]['files']
+        assert files['container'] == 'parquet'
+        assert re.fullmatch(f'{component}/files-{UUID}\\.parquet', files['path']), files
     assert manifest['internal_fields'] == {
         'row_id': '__row_id',
         'col_idx': '__col_idx',
@@ -135,7 +145,7 @@ def test_entry_files_hold_each_rows_entries_by_column():
     assert any(v and y is None for e in entries for v, y in zip(e[entry_valid], e['y']))
 
 
-def test_columns_file_holds_each_columns_index_and_fields():
+def test_column_file_holds_each_columns_index_and_fields():
     path = new_temp_file(extension='mt')
     write_columnar(matrix_table(n_cols=4), path)
 
@@ -146,26 +156,78 @@ def test_columns_file_holds_each_columns_index_and_fields():
         field('s', pa.string(), 3, nullable=False),
     ])
     assert schema.equals(expected, check_metadata=True), schema
-    file = read_parquet_file(f'{path}/cols.parquet')
+    file = column_file(path)
     assert file.schema_arrow.equals(schema, check_metadata=True)
     assert file.read().to_pylist() == [{'__col_idx': j, 'col_idx': j, 's': str(j)} for j in range(4)]
 
 
-def test_partitions_table_lists_each_partitions_entry_files():
+def file_table_schema(*fields: tuple) -> pa.Schema:
+    """The schema of a file table whose fields before ``file`` are ``fields``, each a name and a type."""
+    n = len(fields)
+    file_ref = pa.struct([
+        field('path', pa.string(), n + 2, nullable=False),
+        field('container', pa.string(), n + 3, nullable=False),
+    ])
+    return pa.schema([
+        *[field(name, typ, i, nullable=False) for i, (name, typ) in enumerate(fields, start=1)],
+        field('file', file_ref, n + 1, nullable=False),
+    ])
+
+
+def test_columns_file_table_lists_one_column_block_that_holds_every_column():
+    path = new_temp_file(extension='mt')
+    write_columnar(matrix_table(n_cols=4), path)
+
+    table = file_table(path, 'cols')
+    expected = file_table_schema(('block_index', pa.int32()), ('col_start', pa.int32()), ('col_count', pa.int32()))
+    assert table.schema_arrow.equals(expected, check_metadata=True), table.schema_arrow
+    (block,) = table.read().to_pylist()
+    assert (block['block_index'], block['col_start'], block['col_count']) == (0, 0, 4)
+    assert block['file']['container'] == 'parquet'
+    assert re.fullmatch(f'cols/block-0-{UUID}\\.parquet', block['file']['path']), block
+
+
+def test_entries_file_table_lists_the_entry_file_of_each_row_partition():
     path = new_temp_file(extension='mt')
     write_columnar(matrix_table(), path)
 
-    schema = read_parquet_file(f'{path}/partitions.parquet').schema_arrow
-    file_ref = pa.struct([pa.field('path', pa.string(), False), pa.field('container', pa.string(), False)])
-    assert schema.names == ['partition_index', 'start', 'end', 'row_count', 'row_file', 'entry_files']
-    entry_files = schema.field('entry_files')
-    assert not entry_files.nullable
-    assert entry_files.type.value_type.equals(schema.field('row_file').type)
-    assert entry_files.type.value_type.equals(file_ref)
-    for partition, row_file, (entry_file,) in data_files(path):
-        assert partition['entry_files'][0]['container'] == 'parquet'
-        assert partition['entry_files'][0]['path'].startswith(f'entries/part-{partition["partition_index"]}-block-0-')
+    table = file_table(path, 'entries')
+    expected = file_table_schema(('partition_index', pa.int32()), ('block_index', pa.int32()))
+    assert table.schema_arrow.equals(expected, check_metadata=True), table.schema_arrow
+    entries = table.read().to_pylist()
+    partitions = data_files(path)
+    assert [(e['partition_index'], e['block_index']) for e in entries] == [(i, 0) for i in range(len(partitions))]
+    for e, (partition, row_file, (entry_file,)) in zip(entries, partitions):
+        assert e['file']['container'] == 'parquet'
+        assert e['file']['path'].startswith(f'entries/part-{e["partition_index"]}-block-0-')
+        # A row file and its entry file share a UUID.
+        assert e['file']['path'][-len('.parquet') - 36 :] == partition['file']['path'][-len('.parquet') - 36 :]
         assert entry_file.metadata.num_rows == row_file.metadata.num_rows == partition['row_count']
+
+    # The rows file table of a matrix table is a table's: it doesn't list entry files.
+    rows = file_table(path, 'rows').schema_arrow
+    assert rows.names == ['partition_index', 'start', 'end', 'row_count', 'file']
+    assert rows.field('file').type.equals(FILE_REF)
+
+
+@pytest.mark.parametrize(
+    'key_cols, distinctly_keyed',
+    [
+        (lambda mt: mt, True),
+        (lambda mt: mt.key_cols_by(k=mt.col_idx // 2), False),
+        # Unkeyed columns are never distinctly keyed, as unkeyed rows aren't.
+        (lambda mt: mt.key_cols_by(), False),
+    ],
+)
+def test_manifest_records_whether_columns_are_distinctly_keyed(key_cols, distinctly_keyed):
+    mt = key_cols(matrix_table(n_cols=4))
+    path = new_temp_file(extension='mt')
+    write_columnar(mt, path)
+
+    manifest = read_manifest(path)
+    assert manifest['cols']['key'] == list(mt.col_key)
+    assert manifest['cols']['distinctly_keyed'] is distinctly_keyed
+    assert_reads_as(path, mt)
 
 
 def row_group_sizes(file) -> list:
@@ -285,8 +347,8 @@ def joined_entries(path: str) -> list:
     manifest = read_manifest(path)
     internal = manifest['internal_fields']
     row_id, col_idx, entry_valid = internal['row_id'], internal['col_idx'], internal['entry_valid']
-    (block,) = manifest['entries']['column_blocks']
-    width = block['end'] - block['start']
+    (block,) = file_table(path, 'cols').read().to_pylist()
+    width = block['col_count']
 
     files = data_files(path)
     rows = pa.concat_tables([read_row_groups(row_file) for _, row_file, _ in files])
@@ -300,13 +362,13 @@ def joined_entries(path: str) -> list:
     positions = pc.subtract(pa.array(np.arange(len(parents))), pc.multiply(parents, width))
     exploded = pa.table({
         row_id: pc.take(entries[row_id], parents),
-        col_idx: pc.cast(pc.add(positions, block['start']), pa.int32()),
+        col_idx: pc.cast(pc.add(positions, block['col_start']), pa.int32()),
         entry_valid: pc.list_flatten(valid),
         **{f: pc.list_flatten(entries[f].chunk(0)) for f in entry_fields},
     })
     present = exploded.filter(exploded[entry_valid]).drop_columns([entry_valid])
 
-    cols = read_row_groups(read_parquet_file(f'{path}/cols.parquet'))
+    cols = read_row_groups(read_parquet_file(f'{path}/{block["file"]["path"]}'))
     joined = present.join(rows, row_id).join(cols, col_idx)
     return joined.sort_by([(row_id, 'ascending'), (col_idx, 'ascending')]).drop_columns([row_id, col_idx]).to_pylist()
 
@@ -392,9 +454,9 @@ def test_a_matrix_table_with_no_columns_has_one_empty_column_block():
     write_columnar(mt, path)
 
     manifest = read_manifest(path)
-    assert manifest['cols']['count'] == 0
-    assert manifest['entries']['column_blocks'] == [{'start': 0, 'end': 0}]
-    assert read_parquet_file(f'{path}/cols.parquet').read().num_rows == 0
+    (block,) = file_table(path, 'cols').read().to_pylist()
+    assert (block['col_start'], block['col_count']) == (0, 0)
+    assert column_file(path).read().num_rows == 0
     ((_, _, (entry_file,)),) = data_files(path)
     entry_valid = manifest['internal_fields']['entry_valid']
     assert [(e[entry_valid], e['x']) for e in entry_file.read().to_pylist()] == [([], [])] * 3
@@ -418,8 +480,7 @@ def test_column_and_entry_fields_have_the_specified_extension_and_encoding(case)
     assert element.nullable
     assert_has_type(element, c)
 
-    cols = read_parquet_file(f'{path}/cols.parquet')
-    assert [r['cx'] for r in cols.read().to_pylist()] == c.stored
+    assert [r['cx'] for r in column_file(path).read().to_pylist()] == c.stored
     ((_, _, (entry_file,)),) = data_files(path)
     assert [e['x'] for e in entry_file.read().to_pylist()] == [c.stored] * 2
 
@@ -494,7 +555,7 @@ def test_missing_entries_stay_distinct_from_present_entries_with_missing_fields(
     ]
 
 
-def test_columns_come_from_the_columns_file_and_globals_from_the_globals_file():
+def test_columns_come_from_the_column_file_and_globals_from_the_globals_file():
     mt = read_columnar(resource(MISSING_ENTRIES_FIXTURE))
 
     assert mt.cols().collect() == [hl.Struct(col_idx=j, s=str(j)) for j in range(4)]
@@ -503,14 +564,14 @@ def test_columns_come_from_the_columns_file_and_globals_from_the_globals_file():
 
 
 def entry_file_paths(path: str) -> list:
-    return [f'{path}/{f["path"]}' for p, _, _ in data_files(path) for f in p['entry_files']]
+    return [f for _, entry_files in data_file_paths(path) for f in entry_files]
 
 
-def test_entry_files_are_not_opened_when_no_entry_fields_are_requested():
+def test_entry_files_and_their_file_table_are_not_opened_when_no_entry_fields_are_requested():
     mt = matrix_table()
     path = new_temp_file(extension='mt')
     write_columnar(mt, path)
-    for file_path in entry_file_paths(path):
+    for file_path in [*entry_file_paths(path), file_table_path(path, 'entries')]:
         hfs.remove(file_path)
         drop_checksum(file_path)
 
@@ -602,6 +663,58 @@ def test_an_entry_list_of_the_wrong_length_fails_the_read():
         read_columnar(path).entries().collect()
 
 
+def two_column_blocks(blocks: list) -> list:
+    (block,) = blocks
+    return [{**block, 'col_count': 2}, {**block, 'block_index': 1, 'col_start': 2, 'col_count': 2}]
+
+
+FILE_TABLE_EDITS = {
+    'more than one column block': ('cols', two_column_blocks, 'only one column block'),
+    'a column block that does not start at column 0': (
+        'cols',
+        lambda blocks: [{**b, 'col_start': 1} for b in blocks],
+        'column block 0 has col_start 1',
+    ),
+    'a block_index that is not the position of its column block': (
+        'cols',
+        lambda blocks: [{**b, 'block_index': 1} for b in blocks],
+        'columns file table row 0 has block_index 1',
+    ),
+    'a col_count that is not the number of columns in the column file': (
+        'cols',
+        lambda blocks: [{**b, 'col_count': 3} for b in blocks],
+        'the column file has 4 columns, but the columns file table has 3',
+    ),
+    'no entry file for a row partition': (
+        'entries',
+        lambda entries: entries[:-1],
+        'the entries file table has 1 rows, but the matrix table has 2 row partitions',
+    ),
+    'entry files out of row partition order': (
+        'entries',
+        lambda entries: entries[::-1],
+        'entries file table row 0 has partition_index 1',
+    ),
+    'a partition_index that is not the position of its row partition': (
+        'rows',
+        lambda partitions: [{**p, 'partition_index': p['partition_index'] + 1} for p in partitions],
+        'rows file table row 0 has partition_index 1',
+    ),
+}
+
+
+@pytest.mark.parametrize('component, edit, message', FILE_TABLE_EDITS.values(), ids=FILE_TABLE_EDITS.keys())
+def test_a_file_table_that_breaks_the_spec_fails_the_read(component, edit, message):
+    path = new_temp_file(extension='mt')
+    write_columnar(matrix_table(n_cols=4, n_partitions=2), path)
+
+    rewrite_file_table(path, component, edit)
+    with pytest.raises(FatalError, match=message):
+        mt = read_columnar(path)
+        mt.cols().collect()
+        mt.entries().collect()
+
+
 def test_round_trip_of_a_matrix_table_with_no_columns():
     mt = hl.utils.range_matrix_table(3, 0, n_partitions=1)
     mt = mt.annotate_entries(x=mt.row_idx)
@@ -688,9 +801,8 @@ def matrix_table_with_rows_4_to_7_only() -> tuple:
     mt = matrix_table(n_rows=12, n_partitions=1)
     path = new_temp_file(extension='mt')
     write_columnar(mt, path)
-    [(partition, _, _)] = data_files(path)
-    for file in [partition['row_file'], *partition['entry_files']]:
-        file_path = f'{path}/{file["path"]}'
+    [(row_file, entry_files)] = data_file_paths(path)
+    for file_path in [row_file, *entry_files]:
         rewrite_with_one_row_pages(file_path, 4)
         corrupt_pages_except(file_path, {4, 5, 6, 7})
     return mt, path
@@ -728,9 +840,9 @@ def test_an_entry_file_whose_row_groups_differ_from_its_row_files_fails_an_inter
     mt = matrix_table(n_rows=12, n_partitions=1)
     path = new_temp_file(extension='mt')
     write_columnar(mt, path)
-    [(partition, _, _)] = data_files(path)
-    rewrite_with_one_row_pages(f'{path}/{partition["row_file"]["path"]}', 4)
-    rewrite_with_one_row_pages(f'{path}/{partition["entry_files"][0]["path"]}', 6)
+    [(row_file, (entry_file,))] = data_file_paths(path)
+    rewrite_with_one_row_pages(row_file, 4)
+    rewrite_with_one_row_pages(entry_file, 6)
 
     with pytest.raises(FatalError, match='row groups'):
         localized_entries(read_columnar_intervals(path, [hl.Interval(5, 6)]))
@@ -779,9 +891,9 @@ def test_an_interval_read_of_one_row_pages_gives_the_rows_whose_row_keys_are_in_
     mt, intervals = case()
     path = new_temp_file(extension='mt')
     write_columnar(mt, path)
-    for partition, _, _ in data_files(path):
-        for file in [partition['row_file'], *partition['entry_files']]:
-            rewrite_with_one_row_pages(f'{path}/{file["path"]}', 2)
+    for row_file, entry_files in data_file_paths(path):
+        for file_path in [row_file, *entry_files]:
+            rewrite_with_one_row_pages(file_path, 2)
 
     expected = hl.filter_intervals(mt, intervals)
     assert expected.count_rows() > 0
