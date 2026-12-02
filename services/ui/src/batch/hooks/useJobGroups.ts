@@ -1,4 +1,5 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 import { batchQueryKeys, ROOT_JOB_GROUP_ID } from '../../shared/batchApi';
 import type { Batch, HailApi, JobGroup } from '../../shared/batchApi';
 
@@ -55,4 +56,50 @@ export function rootJobGroup(batch: Batch): JobGroup {
     cost: batch.cost,
     attributes: batch.attributes,
   };
+}
+
+export interface GroupTreeEntry {
+  group: JobGroup;
+  parentId: number;
+}
+
+// Stop walking past this many groups; deeper ones are left out of the tree.
+export const MAX_TREE_GROUPS = 1000;
+
+// Every group under the root, breadth first, each with its parent. Each group's children come
+// from (and land in) the same cache entries the group tree uses.
+export async function fetchJobGroupTree(
+  queryClient: QueryClient, api: HailApi, batchId: number | string,
+): Promise<{ groups: GroupTreeEntry[]; truncated: boolean }> {
+  const groups: GroupTreeEntry[] = [];
+  let truncated = false;
+  let frontier = [ROOT_JOB_GROUP_ID];
+  while (frontier.length > 0 && !truncated) {
+    const levels = await Promise.all(frontier.map((id) => queryClient.fetchQuery(jobGroupChildrenQuery(api, batchId, id))));
+    const next: number[] = [];
+    levels.forEach((children, i) => {
+      truncated ||= children.truncated;
+      for (const group of children.groups) {
+        groups.push({ group, parentId: frontier[i] });
+        next.push(group.job_group_id);
+      }
+    });
+    if (groups.length > MAX_TREE_GROUPS) truncated = true;
+    frontier = next;
+  }
+  return { groups, truncated };
+}
+
+export function useJobGroupTree(
+  api: HailApi,
+  batchId: number | string,
+  { enabled = true, refetchInterval = false }: { enabled?: boolean; refetchInterval?: number | false } = {},
+) {
+  const queryClient = useQueryClient();
+  return useQuery({
+    queryKey: batchQueryKeys.groupTree(batchId),
+    queryFn: () => fetchJobGroupTree(queryClient, api, batchId),
+    enabled,
+    refetchInterval,
+  });
 }
