@@ -42,4 +42,20 @@ describe('buildTimingRows', () => {
     expect(rows[0].segments[0]).toMatchObject({ outcome: 'Retried', reason: 'preempted' });
     expect(rows[0].segments[1]).toMatchObject({ outcome: 'Failed', reason: null });
   });
+
+  it("doesn't stretch a finished job's unended attempt to now", () => {
+    const cancelled = { ...job(5, 'Cancelled', [attempt(100, null)]), end_time: 400 };
+    const neverEnded = job(6, 'Cancelled', [attempt(200, null)]);
+    const retried = job(7, 'Running', [attempt(10, null), attempt(50, null)]);
+    const rows = buildTimingRows([cancelled, neverEnded, retried], true, 10_000);
+    const ends = new Map(rows.map((r) => [r.jobId, r.segments.map((s) => s.endMs)]));
+    expect(ends.get(5)).toEqual([400]);
+    expect(ends.get(6)).toEqual([200]);
+    expect(ends.get(7)).toEqual([50, 10_000]);
+  });
+
+  it('orders jobs that started together by name', () => {
+    const rows = buildTimingRows([job(1, 'Success', [attempt(5, 6)], 'b'), job(2, 'Success', [attempt(5, 6)], 'a')], true, 10);
+    expect(rows.map((r) => r.label)).toEqual(['a', 'b']);
+  });
 });
