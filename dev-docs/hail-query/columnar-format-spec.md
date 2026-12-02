@@ -671,11 +671,11 @@ For reading tables:
 - `reference_genomes`: the Python reader defines each non-builtin reference
   genome in the session, and fails on one that differs from a reference genome
   of the same name already defined (section 3.1);
-- the rows file table, rejecting fields that don't match `rows.key`, and bounds
-  whose types differ from the key fields' (section 4.1.1).
-  The key, the partitioning from the bounds, and `distinctly_keyed` are read
-  from the manifest, so the table is never re-sorted. Row partitions with no
-  rows are dropped;
+- the rows file table, rejecting one whose fields aren't exactly those section
+  4.1.1 lists for the table's key, and bounds whose types differ from the key
+  fields'. The key, the partitioning from the bounds, and `distinctly_keyed`
+  are read from the manifest, so the table is never re-sorted. Row partitions
+  with no rows are dropped;
 - row files and the globals file, checking each file's `ARROW:schema` against
   its component's `schema` (section 3). Only the column chunks of the requested
   fields are read, at any depth of nesting, except that a struct none of whose
@@ -692,16 +692,17 @@ For reading matrix tables, all of the above, and:
   `entries` schemas. The matrix table reader rejects a table;
 - the columns file table (section 4.1.2), rejecting column blocks that aren't in
   order and contiguous from column 0;
-- the entries file table (section 4.1.3), rejecting one that doesn't list one
-  entry file per row partition, in order. It is read only when the entries are
-  requested;
+- the entries file table (section 4.1.3). The reader supports one column block
+  (section 7.2.1), so it rejects an entries file table that doesn't list exactly
+  one entry file per row partition, in order;
 - entry files (section 4.3). Each row file is zipped by position with its entry
   file, and the read fails if the two hold different numbers of rows, if a Row ID
   differs from the row file's at the same position, or if a list doesn't have one
   element per column. An entry is missing where the entry validity list is
   false, so a present entry with a missing field stays distinct from a missing
-  entry. Entry files are opened only when the entries are requested, and then
-  only the entry validity list and the requested entry fields' lists are read;
+  entry. The entries file table and the entry files are opened only when the
+  entries are requested, and then only the entry validity list and the requested
+  entry fields' lists are read;
 - the column file (section 4.4), checking its row count against its column
   block's `col_count`.
   The column's UID is its position in the file, which is its column index, and
