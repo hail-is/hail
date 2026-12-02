@@ -463,7 +463,7 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
               />
             </div>
           )}
-          <div hidden={tab !== 'list'} className="flex flex-col">
+          <div className={tab === 'list' ? 'flex flex-col' : 'hidden'}>
             <QueryBuilder fields={jobListQueryFields} syntax={filterSyntax} q={filter} onSearch={setSearch} onDirtyChange={setQueryDirty} />
 
             {ranOffEnd && !jobsLoading && jobs != null && jobs.length > 0 && (
