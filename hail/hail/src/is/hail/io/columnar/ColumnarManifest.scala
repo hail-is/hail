@@ -10,18 +10,20 @@ import scala.jdk.CollectionConverters._
 import java.nio.charset.StandardCharsets
 
 import org.apache.arrow.vector.types.pojo.{ArrowType, Field, Schema}
-import org.json4s.{JArray, JBool, JInt, JNull, JObject, JString, JValue}
+import org.json4s.{JArray, JBool, JNull, JObject, JString, JValue}
 import org.json4s.jackson.JsonMethods
 
 /** What a matrix table's `manifest.json` adds to a table's, as a reader sees it (spec section 3).
-  * Its entries are in the dense layout, in one column block that holds every column.
+  * Its entries are in the dense layout. The number of columns and the column blocks are in the
+  * columns file table, not here.
   */
 case class ColumnarMatrixComponents(
   colsSchema: Schema,
   colKey: IndexedSeq[String],
-  colCount: Int,
-  colsFile: String,
+  colsDistinctlyKeyed: Boolean,
+  colsFileTable: String,
   entriesSchema: Schema,
+  entriesFileTable: String,
   colIdxField: String,
   entryValidField: String,
 )
@@ -33,9 +35,9 @@ case class ColumnarManifest(
   rowsSchema: Schema,
   key: IndexedSeq[String],
   distinctlyKeyed: Boolean,
+  rowsFileTable: String,
   globalsSchema: Schema,
   globalsFile: Option[String],
-  partitionsFile: String,
   rowIdField: String,
   referenceGenomes: IndexedSeq[ReferenceGenome],
   matrix: Option[ColumnarMatrixComponents],
@@ -93,11 +95,6 @@ object ColumnarManifest {
     case _ => reject(s"'$where' is not a boolean")
   }
 
-  private def int(jv: JValue, where: String): Int = jv match {
-    case JInt(i) if i.isValidInt => i.toInt
-    case _ => reject(s"'$where' is not an int32")
-  }
-
   private def array(jv: JValue, where: String): List[JValue] = jv match {
     case JArray(vs) => vs
     case _ => reject(s"'$where' is not an array")
@@ -146,13 +143,12 @@ object ColumnarManifest {
         "kind",
         "rows",
         "globals",
-        "partitions",
         "internal_fields",
         "reference_genomes",
       ) ++ (if (isMatrix) Seq("cols", "entries") else Seq()): _*
     )
 
-    val rows = fields(root("rows"), "rows", "schema", "key", "distinctly_keyed")
+    val rows = fields(root("rows"), "rows", "schema", "key", "distinctly_keyed", "files")
     val rowsSchema = schema(rows("schema"), "rows.schema")
     val key = array(rows("key"), "rows.key").map(string(_, "rows.key[]")).toIndexedSeq
     val distinctlyKeyed = boolean(rows("distinctly_keyed"), "rows.distinctly_keyed")
@@ -203,9 +199,9 @@ object ColumnarManifest {
       rowsSchema = rowsSchema,
       key = key,
       distinctlyKeyed = distinctlyKeyed,
+      rowsFileTable = fileRef(rows("files"), "rows.files"),
       globalsSchema = globalsSchema,
       globalsFile = globalsFile,
-      partitionsFile = fileRef(root("partitions"), "partitions"),
       rowIdField = rowIdField,
       referenceGenomes = referenceGenomes,
       matrix = matrix,
@@ -238,11 +234,12 @@ object ColumnarManifest {
     if (entryValidField != EntryValidField)
       reject(s"'internal_fields.entry_valid' must be '$EntryValidField', got '$entryValidField'")
 
-    val cols = fields(root("cols"), "cols", "schema", "key", "count", "file")
+    val cols = fields(root("cols"), "cols", "schema", "key", "distinctly_keyed", "files")
     val colsSchema = schema(cols("schema"), "cols.schema")
     val colKey = array(cols("key"), "cols.key").map(string(_, "cols.key[]")).toIndexedSeq
-    val colCount = int(cols("count"), "cols.count")
-    if (colCount < 0) reject(s"'cols.count' is negative: $colCount")
+    val colsDistinctlyKeyed = boolean(cols("distinctly_keyed"), "cols.distinctly_keyed")
+    if (colKey.isEmpty && colsDistinctlyKeyed)
+      reject("unkeyed columns can't be distinctly_keyed")
     val colFields = colsSchema.getFields.asScala
     colFields.headOption.filter(_.getName == colIdxField) match {
       case Some(f) if isNonNull(f, new ArrowType.Int(32, true)) =>
@@ -255,27 +252,12 @@ object ColumnarManifest {
       reject(s"column key field '$k' is not a column field")
     )
 
-    val entries = fields(root("entries"), "entries", "schema", "layout", "column_blocks")
+    val entries = fields(root("entries"), "entries", "schema", "layout", "files")
     val entriesSchema = schema(entries("schema"), "entries.schema")
     string(entries("layout"), "entries.layout") match {
       case "dense" =>
       case l => reject(s"layout '$l' is not supported; this reader supports 'dense'")
     }
-    val blocks = array(entries("column_blocks"), "entries.column_blocks").map { b =>
-      val f = fields(b, "entries.column_blocks[]", "start", "end")
-      (
-        int(f("start"), "entries.column_blocks[].start"),
-        int(f("end"), "entries.column_blocks[].end"),
-      )
-    }
-    val covers = blocks.nonEmpty && blocks.head._1 == 0 && blocks.last._2 == colCount &&
-      blocks.forall { case (s, e) => s <= e } &&
-      blocks.zip(blocks.tail).forall { case ((_, e), (s, _)) => e == s }
-    if (!covers)
-      reject(s"'entries.column_blocks' must be contiguous ranges that cover the $colCount " +
-        s"columns, found ${blocks.map { case (s, e) => s"[$s, $e)" }.mkString(", ")}")
-    if (blocks.length != 1)
-      reject(s"this reader supports only one column block, found ${blocks.length}")
 
     checkRowIdField(entriesSchema, rowIdField, "entries.schema")
     val entryFields = entriesSchema.getFields.asScala
@@ -294,9 +276,10 @@ object ColumnarManifest {
     ColumnarMatrixComponents(
       colsSchema = colsSchema,
       colKey = colKey,
-      colCount = colCount,
-      colsFile = fileRef(cols("file"), "cols.file"),
+      colsDistinctlyKeyed = colsDistinctlyKeyed,
+      colsFileTable = fileRef(cols("files"), "cols.files"),
       entriesSchema = entriesSchema,
+      entriesFileTable = fileRef(entries("files"), "entries.files"),
       colIdxField = colIdxField,
       entryValidField = entryValidField,
     )
