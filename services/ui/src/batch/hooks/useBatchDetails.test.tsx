@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, waitFor } from '@testing-library/react';
 import { renderHookWithClient } from '../../shared/testQueryClient';
-import { useBatchDetails } from './useBatchDetails';
-import type { JobListPageLink, JobListResponse } from '../../shared/batchApi';
+import { scannedRange, useBatchDetails } from './useBatchDetails';
+import type { JobListPageLink, JobListPagination, JobListResponse } from '../../shared/batchApi';
 
 const BATCH = {
   id: 7, user: 'alice', billing_project: 'proj', state: 'running', complete: false,
@@ -174,5 +174,40 @@ describe('the batch', () => {
     expect(after).toContain('PATCH /batch/api/v1alpha/batches/7/cancel');
     expect(after).toContain('GET /batch/api/v1alpha/batches/7');
     expect(after).toContain('GET /batch/api/v2alpha/batches/7/job-list');
+  });
+});
+
+describe('scannedRange', () => {
+  function pagination(over: Partial<JobListPagination>): JobListPagination {
+    return {
+      first_job_id: null, last_job_id: null, next_page: null, previous_page: null, page_end_reason: 'scan_size',
+      scan_range: { min: 1, max: 250_000, stable_below_job_id: 250_001 }, total_jobs: null, ...over,
+    };
+  }
+  const fwd = (id: number): JobListPageLink => ({ scan_start_job_id: id, scan_direction: 'forward' });
+  const back = (id: number): JobListPageLink => ({ scan_start_job_id: id, scan_direction: 'backward' });
+
+  it('is the first window on the first page', () => {
+    expect(scannedRange(pagination({ next_page: fwd(50_001) }), null)).toEqual({ from: 1, to: 50_000, direction: 'forward' });
+  });
+
+  it('runs from the requested start to just before the next link', () => {
+    expect(scannedRange(pagination({ next_page: fwd(100_001), previous_page: back(50_000) }), fwd(50_001)))
+      .toEqual({ from: 50_001, to: 100_000, direction: 'forward' });
+  });
+
+  it('mirrors for a backward page, ending at the batch max when there is no start', () => {
+    expect(scannedRange(pagination({ previous_page: back(200_000) }), { scan_direction: 'backward' }))
+      .toEqual({ from: 200_001, to: 250_000, direction: 'backward' });
+  });
+
+  it('is absent for a page that filled up or hit the end of the range', () => {
+    expect(scannedRange(pagination({ page_end_reason: 'limit', next_page: fwd(51) }), null)).toBeNull();
+    expect(scannedRange(pagination({ page_end_reason: 'boundary' }), fwd(200_001))).toBeNull();
+  });
+
+  it('is absent for a window that lay entirely before the range', () => {
+    expect(scannedRange(pagination({ scan_range: { min: 60_001, max: 250_000, stable_below_job_id: 250_001 }, next_page: fwd(60_001) }), null))
+      .toBeNull();
   });
 });
