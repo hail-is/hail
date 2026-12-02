@@ -29,12 +29,12 @@ describe('buildTimingRows', () => {
     ]);
     expect(rows[1].label).toBe('Job 1');
     // Still running: up to now.
-    expect(rows[1].segments[0].endMs).toBe(10_000);
+    expect(rows[1].segments[0]).toMatchObject({ endMs: 10_000, ongoing: true });
   });
 
   it('collapses attempts into one span per job', () => {
     const rows = buildTimingRows(jobs, false, 10_000);
-    expect(rows[0].segments).toEqual([{ outcome: 'Success', reason: null, costPerHour: 0.5, startMs: 1000, endMs: 9000 }]);
+    expect(rows[0].segments).toEqual([{ outcome: 'Success', reason: null, costPerHour: 0.5, startMs: 1000, endMs: 9000, ongoing: false }]);
   });
 
   it('labels a retried attempt with its own reason', () => {
