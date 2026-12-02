@@ -68,20 +68,26 @@ and write Vortex itself.
 - **Columnar format**: the format this document specifies.
 - **Manifest**: the metadata describing a stored table or matrix table: its schema,
   key, row partitions, and the data files that hold them.
-- **Partitions table**: the part of the manifest that lists every row partition
-  with its key bounds, row count and data files.
+- **Component**: one of the parts a stored table or matrix table is made of: its
+  globals, its rows and, for a matrix table, its columns and its entries.
+- **File table**: the part of the manifest that lists the data files of one
+  component, one row per file, with the facts a reader uses to choose among
+  them, such as a row file's key bounds and row count. The rows, columns and
+  entries components each have one.
 - **Row partition**: a contiguous, key-ordered range of a table's rows that is
   stored and processed as a unit.
 - **Row file**: a data file holding the row fields of one row partition.
+- **Column file**: a data file holding the column fields of one column block.
 - **Entry file**: a data file holding the entries of one row partition for one
   column block.
-- **Column block**: a contiguous range of a matrix table's columns whose entries
-  are stored together, so that a subset of columns can be read without reading
-  every entry.
+- **Column block**: a contiguous range of a matrix table's columns that is stored
+  as a unit, so that a subset of columns can be read without reading every
+  entry.
 - **Row ID**: a dataset-unique, order-preserving identifier for a stored row,
   derived from its row partition and its position within that partition.
-- **Key**: the ordered list of a table's row fields (or a matrix table's row or
-  column fields) by which its rows are sorted and partitioned.
+- **Key**: the ordered list of a table's or matrix table's row fields by which
+  its rows are sorted and partitioned. A matrix table also has a column key, an
+  ordered list of its column fields. Its columns are not sorted by it.
 - **Field**: a named member of a stored schema, such as an Arrow or Parquet schema.
 - **Arrow schema**: an [Apache Arrow](https://arrow.apache.org/docs/format/Columnar.html)
   schema, including field metadata.
@@ -90,12 +96,18 @@ and write Vortex itself.
 
 A stored table or matrix table in the **columnar format** is a directory holding:
 
-- a **manifest**, made up of a JSON root (`manifest.json`) and a **partitions
-  table** (`partitions.parquet`);
+- a **manifest**, made up of a JSON root (`manifest.json`) and one **file table**
+  for the rows **component** and, for matrix tables, one each for the columns and
+  entries components;
 - one **row file** per **row partition**;
-- for matrix tables, one **entry file** per (row partition, **column block**), a
-  columns file, and a globals file;
-- for tables, an optional globals file.
+- for matrix tables, one **column file** per **column block** and one **entry
+  file** per (row partition, column block);
+- a globals file, unless the global struct has no fields.
+
+The JSON root holds each component's schema, the row and column keys, and the
+path of the globals file. The file tables list the data files of the other
+components, with the key bounds and row count of each row partition and the
+column range of each column block.
 
 The logical contract is an **Arrow schema**. Every data file is a Parquet file
 whose schema is the Parquet translation of that Arrow schema. Hail-specific types
@@ -107,17 +119,22 @@ type from the Arrow schema alone. The manifest stores no Hail type strings.
 ```
 <path>/
   manifest.json                                  JSON root; written last
-  partitions.parquet                             partitions table
-  globals.parquet                                globals file (omitted if globals has no fields)
-  cols.parquet                                   columns file (matrix tables only)
+  globals-<uuid>.parquet                         globals file (omitted if globals has no fields)
+  rows/files-<uuid>.parquet                      rows file table
   rows/part-<i>-<uuid>.parquet                   row files
+  cols/files-<uuid>.parquet                      columns file table (matrix tables only)
+  cols/block-<c>-<uuid>.parquet                  column files (matrix tables only)
+  entries/files-<uuid>.parquet                   entries file table (matrix tables only)
   entries/part-<i>-block-<c>-<uuid>.parquet      entry files (matrix tables only)
 ```
 
 - `<i>` is the row partition index and `<c>` the column block index. Both are
   zero-padded decimal.
 - `<uuid>` is a random UUID4. It makes a retried task's output distinct from a
-  failed attempt's.
+  failed attempt's, and one write's files distinct from another write's.
+- `manifest.json` is the only fixed name. Writers MUST give every other file a
+  name that no other write to `<path>` produces, as the UUID in the pattern above
+  does.
 - All paths stored in the manifest are relative to `<path>`. Readers MUST NOT
   derive file names from the pattern above; they MUST use the paths in the
   manifest.
@@ -133,6 +150,11 @@ A writer that replaces a committed dataset MUST delete its `manifest.json` befor
 deleting or replacing any other file. A failed replacement then leaves `<path>`
 uncommitted, never committed with missing files.
 
+Because every other file's name is unique to its write (section 2), a
+`manifest.json` only ever references files of the write that committed it, and
+a second writer to the same `<path>` never overwrites a file that a committed
+`manifest.json` references.
+
 ## 3. Manifest root (`manifest.json`)
 
 UTF-8 JSON. Fields not listed here MUST be rejected by `0.x` readers.
@@ -145,13 +167,13 @@ UTF-8 JSON. Fields not listed here MUST be rejected by `0.x` readers.
   "rows": {
     "schema": "<base64 Arrow IPC schema>",
     "key": ["locus", "alleles"],
-    "distinctly_keyed": false
+    "distinctly_keyed": false,
+    "files": { "path": "rows/files-<uuid>.parquet", "container": "parquet" }
   },
   "globals": {
     "schema": "<base64 Arrow IPC schema>",
-    "file": { "path": "globals.parquet", "container": "parquet" }
+    "file": { "path": "globals-<uuid>.parquet", "container": "parquet" }
   },
-  "partitions": { "path": "partitions.parquet", "container": "parquet" },
   "internal_fields": { "row_id": "__row_id" },
   "reference_genomes": []
 }
@@ -164,13 +186,13 @@ A matrix table (`"kind": "matrix_table"`) also has:
   "cols": {
     "schema": "<base64 Arrow IPC schema>",
     "key": ["s"],
-    "count": 2504,
-    "file": { "path": "cols.parquet", "container": "parquet" }
+    "distinctly_keyed": true,
+    "files": { "path": "cols/files-<uuid>.parquet", "container": "parquet" }
   },
   "entries": {
     "schema": "<base64 Arrow IPC schema>",
     "layout": "dense",
-    "column_blocks": [ { "start": 0, "end": 2504 } ]
+    "files": { "path": "entries/files-<uuid>.parquet", "container": "parquet" }
   },
   "internal_fields": {
     "row_id": "__row_id",
@@ -190,29 +212,28 @@ Field rules:
   bytes. It has no body. See [Encapsulated message
   format](https://arrow.apache.org/docs/format/Columnar.html#encapsulated-message-format).
   This is the same encoding Arrow uses for the `ARROW:schema` key in Parquet
-  footers (section 4.6). Each component stores its schema here so a reader can
-  plan without opening data files, and so that a table with zero row partitions
-  still has a schema.
-- **Schema consistency:** the `ARROW:schema` in each data file's footer MUST
-  describe the same schema as its component's `schema`: the same fields in the same
-  order, with the same types, nullability and field metadata, including the
-  `PARQUET:field_id` keys (section 4.6). Readers MAY check
-  this, and MUST reject the dataset if they find a mismatch.
+  footers (section 4.6). The JSON root holds each component's schema so that a
+  reader can resolve the type of a table or matrix table from `manifest.json`
+  alone, and so that a table with zero row partitions still has a schema.
+- **Schema consistency:** `schema` is the authoritative copy of a component's
+  schema. The `ARROW:schema` in each data file's footer MUST describe the same
+  schema: the same fields in the same order, with the same types, nullability and
+  field metadata, including the `PARQUET:field_id` keys (section 4.6). Readers
+  MAY check this, and MUST reject the dataset if they find a mismatch.
 - **`key`**: the names of the key fields, in key order. An empty list means the
-  table is unkeyed.
-- **`distinctly_keyed`**: `true` if no two rows share a key. It is always `false`
-  when `key` is empty, even for a table with zero or one rows, where no two rows
-  share the (empty) key. This matches Hail's native format, which never marks an
-  unkeyed table distinctly keyed.
+  rows, or for `cols` the columns, are unkeyed. Rows are stored in key order
+  (section 4.1.1). Columns are stored in column-index order, which need not be key
+  order.
+- **`distinctly_keyed`**: `true` if no two rows share a key or, for `cols`, no two
+  columns do. It is always `false` when `key` is empty, even with zero or one rows
+  or columns, where no two share the (empty) key. This matches Hail's native
+  format, which never marks an unkeyed table distinctly keyed.
+- **`files`**: the component's file table (section 4.1).
 - **`globals.file`**: `null` if the global struct has no fields. Parquet can't
   represent a file with no fields. `globals.schema` is always present, and is the
   empty schema in that case.
-- **`count`**: the number of columns.
 - **`layout`**: `"dense"` (section 4.3). The value `"long"` is reserved for a
   future sparse layout and MUST be rejected by `0.x` readers.
-- **`column_blocks`**: half-open ranges `[start, end)` of column indices. They
-  MUST be in ascending order, contiguous, and together cover `[0, count)`. Writers
-  of version `0.1` MUST write exactly one column block.
 - **`container`**: `"parquet"`. This is the only value defined in `0.x`.
 - **`internal_fields`**: the names of the fields this spec adds (sections 4.2 to
   4.4). A writer chooses each name and MUST ensure it doesn't collide with a user
@@ -240,9 +261,29 @@ Each entry has the same shape as Hail's reference genome JSON
 
 The order of `contigs` is the genome's contig order.
 
-## 4. Data files
+## 4. File tables and data files
 
-### 4.1 Partitions table (`partitions.parquet`)
+### 4.1 File tables
+
+The rows, columns and entries components each have a file table: a Parquet file
+with one row per data file of the component. The JSON root points at it (`files`
+in section 3). A matrix table has all three, and a table has only the rows file
+table.
+
+Every file table has a `file` field, which names a data file. A data file is
+part of the dataset if and only if a file table lists it, or it is the globals
+file.
+
+The sections below list each file table's fields. A field of the rows file
+table is present only when its "Present when" condition holds, and every field
+of the other two is always present. Writers MUST write exactly the fields that
+are present. Readers MUST reject a file table that lacks one of them or has any
+other field.
+
+The manifest records row counts, the number of columns and the column blocks
+only in the file tables.
+
+#### 4.1.1 Rows file table
 
 One row per row partition, ordered by `partition_index`.
 
@@ -252,14 +293,10 @@ One row per row partition, ordered by `partition_index`.
 | `start` | struct of the key fields, nullable | `rows.key` is non-empty | key of the partition's first row |
 | `end` | struct of the key fields, nullable | `rows.key` is non-empty | key of the partition's last row |
 | `row_count` | `int64`, non-null | always | |
-| `row_file` | `struct<path: utf8, container: utf8>`, non-null | always | |
-| `entry_files` | `list<struct<path: utf8, container: utf8>>`, non-null | `kind` is `"matrix_table"` | index *c* is column block *c* |
+| `file` | `struct<path: utf8, container: utf8>`, non-null | always | the partition's row file |
 
-Writers MUST write exactly the fields whose condition holds. Readers MUST reject a
-partitions table that has a field whose condition doesn't hold, lacks a field
-whose condition holds, or has a field not listed here. `start` and `end` are
-absent for an unkeyed table, rather than empty, because Parquet can't store a
-struct with no fields.
+`start` and `end` are absent for an unkeyed table, rather than empty, because
+Parquet can't store a struct with no fields.
 
 The `start` and `end` structs use exactly the Arrow types of the key fields in the
 row schema, including extension types. Bounds are therefore stored in the same
@@ -278,6 +315,41 @@ Because of the last invariant, all rows that share a key are in one row partitio
 so a heavily repeated key can make one partition arbitrarily large. A writer may
 have to repartition its input to satisfy these invariants.
 
+#### 4.1.2 Columns file table
+
+Matrix tables only. One row per column block, ordered by `block_index`. It has
+no key bounds, because columns are not stored in key order.
+
+| Field | Arrow type | Notes |
+|---|---|---|
+| `block_index` | `int32`, non-null | 0, 1, 2, ... |
+| `col_start` | `int32`, non-null | column index of the block's first column |
+| `col_count` | `int32`, non-null | number of columns in the block |
+| `file` | `struct<path: utf8, container: utf8>`, non-null | the block's column file |
+
+Column block *c* holds the columns with indices in `[col_start, col_start +
+col_count)`. `col_start` is 0 for block 0, and for every later block it is the
+previous block's `col_start + col_count`, so the blocks are in ascending order
+and contiguous. The number of columns is the sum of `col_count`.
+
+Writers of version `0.1` MUST write exactly one column block. For a matrix table
+with no columns, that block has `col_count` 0 and its column file has no rows.
+
+#### 4.1.3 Entries file table
+
+Matrix tables only. One row per (row partition, column block), ordered by
+`partition_index` and then `block_index`.
+
+| Field | Arrow type | Notes |
+|---|---|---|
+| `partition_index` | `int32`, non-null | a `partition_index` of the rows file table |
+| `block_index` | `int32`, non-null | a `block_index` of the columns file table |
+| `file` | `struct<path: utf8, container: utf8>`, non-null | the entry file |
+
+In the dense layout there is exactly one row for every pair of a row partition
+and a column block. This file table has no row count, because an entry file has
+the same rows as its partition's row file (section 4.3).
+
 ### 4.2 Row files
 
 One per row partition. The fields are:
@@ -294,8 +366,8 @@ the data with different partitioning changes them. This limits a dataset to
 ### 4.3 Entry files (dense layout)
 
 One per (row partition, column block). An entry file MUST contain exactly the same
-rows, in the same order, as its partition's row file. Let *n* be the width of the
-column block (`end - start`). The fields are:
+rows, in the same order, as its partition's row file. Let *n* be the column
+block's `col_count` (section 4.1.2). The fields are:
 
 1. the **Row ID** field: `int64`, non-null, equal to the row file's Row ID for the
    same row;
@@ -305,33 +377,34 @@ column block (`end - start`). The fields are:
    where `T` is the entry field's Arrow type (section 5). The list is non-null and
    has exactly *n* elements. The elements are nullable.
 
-The element at list position *j* belongs to column `start + j`.
+The element at list position *j* belongs to column `col_start + j`.
 
 - **Missing entry:** `entry_valid[j] = false`, and every entry field's element *j*
   is null.
 - **Entry present with a missing field:** `entry_valid[j] = true`, and that field's
   element *j* is null.
 
-### 4.4 Columns file (`cols.parquet`)
+### 4.4 Column files
 
-One row per column, in column-index order. The fields are:
+One per column block. A column file has one row per column of its block, in
+column-index order. The fields are:
 
 1. the column index field (`internal_fields.col_idx`): `int32`, non-null, equal to
-   the row's position (0, 1, 2, ...);
+   the column's index, which is the block's `col_start` plus the row's position;
 2. the column fields, in the column schema's order.
 
 The column index field lets generic engines join an entry's list position, plus
-its column block's `start`, to the column's fields. It also guarantees that the
-file has at least one field.
+its column block's `col_start`, to the column's fields. It also guarantees that
+the file has at least one field.
 
-### 4.5 Globals file (`globals.parquet`)
+### 4.5 Globals file
 
 Exactly one row, holding the global fields. It is omitted when the global struct
 has no fields (see `globals.file` in section 3).
 
 ### 4.6 Parquet requirements
 
-These apply to every data file:
+These apply to every data file and every file table:
 
 - **Nested types:** standard three-level `LIST` and standard `MAP` encodings.
   Strings use the `STRING` logical type. No Hail-private physical encodings.
@@ -455,9 +528,9 @@ This applies to every empty struct or tuple nested in a component's schema: as a
 field of a struct or tuple, as an element of an array or set, as a dict key or
 value, or as an interval's point type. It doesn't apply to the top-level struct
 of a component, which never needs it: empty globals have no file (section 3),
-row and entry files always have a Row ID field (sections 4.2 and 4.3), the
-columns file always has its column index field (section 4.4), and an unkeyed
-table has no partition bounds (section 4.1).
+row and entry files always have a Row ID field (sections 4.2 and 4.3), column
+files always have their column index field (section 4.4), and an unkeyed table's
+rows file table has no key bounds (section 4.1.1).
 
 ## 6. Conformance
 
@@ -486,31 +559,32 @@ it only through `hail.ir.TableColumnarWriter`, for tests.
 
 ### 7.1 Implemented
 
-For tables whose fields have the types listed in section 7.2.2:
+For tables whose fields have the types listed in section 7.2.2, and apart from
+the differences listed in section 7.2.5:
 
 - the directory layout, file naming and commit protocol (sections 2 and 2.1);
 - the manifest root for `"kind": "table"` (section 3), including the base64 IPC
   schemas, `distinctly_keyed`, a `null` `globals.file` for empty globals, and
   collision-free internal field names;
-- the partitions table (section 4.1). Partitioners that aren't strict for the
+- the rows file table (section 4.1.1). Partitioners that aren't strict for the
   table key are strictified before the write, so the key invariants hold;
 - row files with Row IDs (section 4.2), and the globals file (section 4.5);
 - the Parquet requirements (section 4.6): three-level `LIST` encoding, `STRING`
   annotation, field IDs on both the Arrow fields and the Parquet nodes,
   `ARROW:schema` in the footer, statistics, the page index, and zstd;
 - fixtures for a keyed table, an unkeyed table and a table with no globals,
-  generated from this spec with pyarrow alone, and pyarrow conformance tests that
+  generated with pyarrow alone, and pyarrow conformance tests that
   read Hail's output without Hail.
 
 ### 7.2 Gaps
 
 #### 7.2.1 Matrix tables
 
-Not implemented. Nothing writes `"kind": "matrix_table"`: no columns file, entry
-files, column blocks, `entry_valid` or `col_idx` fields, `entry_files` in the
-partitions table, or row-group alignment and leaf cap (section 4.6.1). Row groups
-use parquet-java's default target size (128 MiB), which section 4.6.1 allows for
-row files.
+Not implemented. Nothing writes `"kind": "matrix_table"`: no column files, entry
+files, column blocks, columns or entries file tables, `entry_valid` or `col_idx`
+fields, `cols.distinctly_keyed`, or row-group alignment and leaf cap (section
+4.6.1). Row groups use parquet-java's default target size (128 MiB), which
+section 4.6.1 allows for row files.
 
 #### 7.2.2 Types
 
@@ -534,9 +608,9 @@ value emission for those types in `ColumnarPartitionWriter`.
 
 Not implemented. `TableIR.read` fails on a directory that has a `manifest.json`.
 So section 6's requirement that Hail 2's tests read every fixture is not met, and
-none of the reader requirements (rejecting unknown manifest fields, partitions
-table fields that don't match `kind` and `rows.key`, the `"long"` layout and
-schema mismatches) are exercised by Hail.
+none of the reader requirements (rejecting unknown manifest fields, file table
+fields that don't match `rows.key`, the `"long"` layout and schema mismatches)
+are exercised by Hail.
 
 #### 7.2.4 Conformance fixtures
 
@@ -548,3 +622,25 @@ Section 6 lists fixtures that don't exist yet:
   there is no nullable top-level array or struct, and no array with required
   elements;
 - a non-builtin reference genome.
+
+#### 7.2.5 File tables
+
+The writer doesn't follow sections 2, 3 and 4.1 for the rows file table and the
+globals file:
+
+- it writes the rows file table to `partitions.parquet` at the root of `<path>`,
+  where section 2 has `rows/files-<uuid>.parquet`;
+- the JSON root points at it from a top-level `partitions` field, where section
+  3 has `rows.files`;
+- its data file field is named `row_file`, where section 4.1.1 has `file`. The
+  field's type is the same;
+- it writes the globals file to `globals.parquet`, with no UUID.
+
+`partitions.parquet` and `globals.parquet` are fixed names, so `manifest.json`
+is not the only one (section 2), and a second write to the same `<path>` can
+overwrite files that a committed `manifest.json` references (section 2.1).
+
+The writer stamps this output with version `0.1`. A reader that follows this
+spec rejects it, because the JSON root has a `partitions` field that section 3
+doesn't list. The fixtures and the conformance tests have the same four
+differences.
