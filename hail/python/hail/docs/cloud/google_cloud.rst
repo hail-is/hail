@@ -124,6 +124,9 @@ Spark context and disable native folder handling in the connector:
         spark_conf={'spark.hadoop.fs.gs.hierarchical.namespace.folders.enable': 'false'},
     )
 
+If you use a pre-started Spark context, set the property when you launch Spark,
+for example in ``spark-defaults.conf``.
+
 Use this workaround for Spark jobs that do not need the connector's native
 hierarchical namespace operations. Keep your Requester Pays billing project
 configured.
