@@ -720,7 +720,7 @@ For key-range reads of tables and matrix tables:
   are kept instead, narrowed to them. Interval filters and key filters on a
   read become key-range reads with `filter_intervals`, as they do for native
   reads;
-- row partitions are chosen from the partitions table's bounds (section 4.1).
+- row partitions are chosen from the rows file table's bounds (section 4.1.1).
   Within them, row groups are chosen from the first key field's column
   statistics and page index (section 4.6), and read in full. The rows read are
   then filtered to the intervals. An entry file reads the same row groups as its
