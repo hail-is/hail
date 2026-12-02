@@ -6,7 +6,7 @@ import { TERMINAL_JOB_STATES } from '../../shared/batchApi';
 import type { JobListEntry, JobState } from '../../shared/batchApi';
 import { CLOCK_TIME, RELATIVE_TIME, TimeAxisToggle } from '../../shared/timeAxis';
 import type { TimeAxisMode } from '../../shared/timeAxis';
-import { formatDuration } from '../../shared/timeUtils';
+import { formatDuration, formatTimestamp } from '../../shared/timeUtils';
 import { ToggleSwitch } from '../../shared/ToggleSwitch';
 
 // An attempt's own outcome isn't recorded, only the job's. The last attempt takes the job's state;
@@ -32,6 +32,8 @@ interface Segment {
   costPerHour: number | null;
   startMs: number;
   endMs: number;
+  // Still running: endMs is now.
+  ongoing: boolean;
 }
 
 export interface TimingRow {
@@ -62,6 +64,7 @@ export function buildTimingRows(jobs: JobListEntry[], byAttempt: boolean, nowMs:
         costPerHour: a.cost_per_hour,
         startMs: a.start_time,
         endMs: Math.max(a.end_time ?? fallbackEnd, a.start_time),
+        ongoing: a.end_time == null && last && !finished,
       };
     });
     const label = job.name ?? `Job ${job.job_id}`;
@@ -78,6 +81,7 @@ export function buildTimingRows(jobs: JobListEntry[], byAttempt: boolean, nowMs:
           costPerHour: lastSegment.costPerHour,
           startMs: segments[0].startMs,
           endMs: Math.max(...segments.map((s) => s.endMs)),
+          ongoing: lastSegment.ongoing,
         }],
       });
     }
@@ -110,7 +114,8 @@ function TimingTooltip({ active, payload }: TooltipContentProps<ValueType, NameT
       {row.segments.map((seg, i) => (
         <div key={seg.startMs}>
           {row.segments.length > 1 ? `Attempt ${i + 1}: ` : ''}
-          {formatDuration(seg.endMs - seg.startMs)} ({seg.outcome === 'Retried' ? (seg.reason ?? 'retried') : seg.outcome})
+          {formatTimestamp(seg.startMs)} → {seg.ongoing ? 'now' : formatTimestamp(seg.endMs)}
+          {' '}({formatDuration(seg.endMs - seg.startMs)}, {seg.outcome === 'Retried' ? (seg.reason ?? 'retried') : seg.outcome})
           {seg.costPerHour != null && <span className="text-zinc-400"> · ${seg.costPerHour.toFixed(4)}/hr</span>}
         </div>
       ))}
