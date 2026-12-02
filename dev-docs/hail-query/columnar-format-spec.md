@@ -471,12 +471,14 @@ Nullability: a Hail field or element is non-null in Arrow if and only if it is
 required in Hail. The exceptions are fields that the storage of a type adds:
 dict keys, an interval's `includes_start` and `includes_end`, and an ndarray's
 `data` are always non-null, and an ndarray's `shape` is always nullable (section
-5.4). The elements of an entry field's list are an exception too: they are
-always nullable, whether or not the entry field is required in Hail, because a
-missing entry stores null in each of them (section 4.3). The format therefore
-doesn't record whether an entry field is required. Note that 'required in Hail' refers to the PType/EmitType
+5.4). Note that 'required in Hail' refers to the PType/EmitType
 level, not the virtual types/python types where there is no notion of true
 nullability and, to the user, everything appears nullable.
+
+The elements of an entry field's list are an exception too. They are always
+nullable, whether or not the entry field is required in Hail, because a missing
+entry stores null in each of them (section 4.3). The format therefore doesn't
+record whether an entry field is required.
 
 Extension types use the standard Arrow keys `ARROW:extension:name` and
 `ARROW:extension:metadata`. Extension metadata is a UTF-8 JSON object, and is `{}`
