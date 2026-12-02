@@ -5,6 +5,7 @@ format specification (``dev-docs/hail-query/columnar-format-spec.md``).
 """
 
 import base64
+import re
 import secrets
 from collections.abc import Callable
 from itertools import pairwise
@@ -26,14 +27,19 @@ from ..columnar_helpers import (
     CUSTOM_REFERENCE_GENOME,
     MANIFEST_FIELDS,
     TYPE_CASES,
+    UUID,
     assert_has_type,
     assert_same_dataset,
     corrupt_column_chunks_except,
     corrupt_pages_except,
     custom_reference_genome,
+    data_file_paths,
     decode_schema,
     drop_checksum,
     field,
+    file_table,
+    file_table_path,
+    globals_file,
     page_ranges,
     parse_extension,
     read_manifest,
@@ -77,12 +83,15 @@ def test_manifest_is_well_formed():
     assert manifest['format'] == 'hail-columnar'
     assert manifest['version'] == '0.1'
     assert manifest['kind'] == 'table'
-    assert set(manifest['rows']) == {'schema', 'key', 'distinctly_keyed'}
+    assert set(manifest['rows']) == {'schema', 'key', 'distinctly_keyed', 'files'}
     assert manifest['rows']['key'] == ['idx']
     assert manifest['rows']['distinctly_keyed'] is True
     assert set(manifest['globals']) == {'schema', 'file'}
-    assert manifest['globals']['file'] == {'path': 'globals.parquet', 'container': 'parquet'}
-    assert manifest['partitions'] == {'path': 'partitions.parquet', 'container': 'parquet'}
+    # manifest.json is the only fixed name (spec section 2).
+    for ref, name in [(manifest['rows']['files'], 'rows/files-'), (manifest['globals']['file'], 'globals-')]:
+        assert set(ref) == {'path', 'container'}
+        assert ref['container'] == 'parquet'
+        assert re.fullmatch(f'{name}{UUID}\\.parquet', ref['path']), ref
     assert manifest['internal_fields'] == {'row_id': '__row_id'}
     assert manifest['reference_genomes'] == []
     assert not hfs.exists(f'{path}/_SUCCESS')
@@ -178,23 +187,23 @@ def test_data_files_follow_the_parquet_requirements():
         parquet_schema = str(file.schema).split('\n', 1)[1].strip()
         assert parquet_schema == KEYED_ROW_PARQUET_SCHEMA
         check_parquet_requirements(file)
-    check_parquet_requirements(read_parquet_file(f'{path}/partitions.parquet'))
-    check_parquet_requirements(read_parquet_file(f'{path}/globals.parquet'))
+    check_parquet_requirements(file_table(path, 'rows'))
+    check_parquet_requirements(globals_file(path))
 
 
 def key_tuple(bound: dict, key: list) -> tuple:
     return tuple(bound[k] for k in key)
 
 
-def check_partitions_table(path: str) -> list:
-    """Checks the partitions table against the row files, and returns its entries."""
+def check_rows_file_table(path: str) -> list:
+    """Checks the rows file table against the row files, and returns its rows."""
     manifest = read_manifest(path)
     key = manifest['rows']['key']
     partitions = []
     for partition, file in row_files(path):
         rows = file.read().to_pylist()
         assert partition['row_count'] == len(rows)
-        assert partition['row_file']['container'] == 'parquet'
+        assert partition['file']['container'] == 'parquet'
         if not key:
             assert 'start' not in partition and 'end' not in partition
         elif rows:
@@ -214,24 +223,24 @@ def check_partitions_table(path: str) -> list:
     return partitions
 
 
-def test_partitions_table_has_tight_increasing_bounds():
+def test_rows_file_table_has_tight_increasing_bounds():
     ht = hl.utils.range_table(9, n_partitions=3)
     # Not a key-range filter, which would drop the emptied partition.
     ht = ht.filter(~hl.set({'3', '4', '5'}).contains(hl.str(ht.idx)))
     path = new_temp_file(extension='ht')
     write_columnar(ht, path)
 
-    partitions = check_partitions_table(path)
+    partitions = check_rows_file_table(path)
     assert [p['row_count'] for p in partitions] == [3, 0, 3]
 
-    schema = read_parquet_file(f'{path}/partitions.parquet').schema_arrow
+    schema = file_table(path, 'rows').schema_arrow
     expected = pa.schema([
         field('partition_index', pa.int32(), 1, nullable=False),
         field('start', pa.struct([field('idx', pa.int32(), 3, nullable=False)]), 2),
         field('end', pa.struct([field('idx', pa.int32(), 5, nullable=False)]), 4),
         field('row_count', pa.int64(), 6, nullable=False),
         field(
-            'row_file',
+            'file',
             pa.struct([
                 field('path', pa.string(), 8, nullable=False),
                 field('container', pa.string(), 9, nullable=False),
@@ -250,7 +259,7 @@ def test_globals_file_holds_the_globals():
     schema = decode_schema(read_manifest(path)['globals']['schema'])
     expected = pa.schema([field('g', pa.int32(), 1, nullable=False), field('gs', pa.string(), 2, nullable=False)])
     assert schema.equals(expected, check_metadata=True), schema
-    file = read_parquet_file(f'{path}/globals.parquet')
+    file = globals_file(path)
     assert file.schema_arrow.equals(schema, check_metadata=True)
     assert file.read().to_pylist() == [{'g': 5, 'gs': 'hello'}]
 
@@ -262,7 +271,7 @@ def test_empty_globals_have_a_schema_and_no_file():
     manifest = read_manifest(path)
     assert manifest['globals']['file'] is None
     assert decode_schema(manifest['globals']['schema']).equals(pa.schema([]), check_metadata=True)
-    assert not hfs.exists(f'{path}/globals.parquet')
+    assert not [f.path for f in hfs.ls(path) if 'globals' in f.path.rsplit('/', 1)[1]]
 
 
 def test_unkeyed_table():
@@ -273,9 +282,8 @@ def test_unkeyed_table():
     manifest = read_manifest(path)
     assert manifest['rows']['key'] == []
     assert manifest['rows']['distinctly_keyed'] is False
-    check_partitions_table(path)
-    schema = read_parquet_file(f'{path}/partitions.parquet').schema_arrow
-    assert schema.names == ['partition_index', 'row_count', 'row_file']
+    check_rows_file_table(path)
+    assert file_table(path, 'rows').schema_arrow.names == ['partition_index', 'row_count', 'file']
 
     row_id = manifest['internal_fields']['row_id']
     rows = [{k: v for k, v in r.items() if k != row_id} for _, f in row_files(path) for r in f.read().to_pylist()]
@@ -292,7 +300,7 @@ def test_rows_sharing_a_key_are_never_split_across_partitions():
     path = new_temp_file(extension='ht')
     write_columnar(ht, path)
 
-    partitions = check_partitions_table(path)
+    partitions = check_rows_file_table(path)
     assert [(p['start'], p['end']) for p in partitions] == [({'a': 0}, {'a': 0}), ({'a': 1}, {'a': 1})]
     manifest = read_manifest(path)
     assert manifest['rows']['distinctly_keyed'] is False
@@ -383,7 +391,7 @@ def test_locus_keys_are_ordered_by_the_reference_genome():
 
     # (contig_index << 32) | position, in the genome's contig order chr2, chr10, chr1, chrX.
     expected = [(c << 32) | p for c in range(4) for p in (1, 2)]
-    partitions = check_partitions_table(path)
+    partitions = check_rows_file_table(path)
     assert [r['locus'] for _, f in row_files(path) for r in f.read().to_pylist()] == expected
     for _, file in row_files(path):
         locus = column_index(file, 'locus')
@@ -394,7 +402,7 @@ def test_locus_keys_are_ordered_by_the_reference_genome():
 
     # The bounds have the key's Arrow type, extension type included (spec section 4.1).
     locus_extension = ('hail.locus', {'reference_genome': rg.name, 'contigs': rg.contigs})
-    bounds = read_parquet_file(f'{path}/partitions.parquet').schema_arrow
+    bounds = file_table(path, 'rows').schema_arrow
     for bound in ('start', 'end'):
         assert parse_extension(bounds.field(bound).type.field('locus')) == locus_extension
     non_empty = [p for p in partitions if p['row_count'] > 0]
@@ -447,7 +455,7 @@ def test_overwrite():
         write_columnar(hl.utils.range_table(5), path)
 
     write_columnar(hl.utils.range_table(5), path, overwrite=True)
-    assert sum(p['row_count'] for p in check_partitions_table(path)) == 5
+    assert sum(p['row_count'] for p in check_rows_file_table(path)) == 5
 
 
 def all_types_values(rg: hl.ReferenceGenome) -> list:
@@ -516,7 +524,7 @@ FIXTURES = [
 @pytest.mark.parametrize('fixture, table', FIXTURES)
 def test_output_matches_fixture(fixture, table):
     expected = resource(f'columnar/0.1/table/{fixture}')
-    check_partitions_table(expected)
+    check_rows_file_table(expected)
     path = new_temp_file(extension='ht')
     write_columnar(table(), path)
 
@@ -561,7 +569,7 @@ def test_round_trip_of_every_type_preserves_values():
 
 
 def row_file_paths(path: str) -> list:
-    return [f'{path}/{p["row_file"]["path"]}' for p, _ in row_files(path)]
+    return [row_file for row_file, _ in data_file_paths(path)]
 
 
 def test_projection_reads_only_the_requested_fields_column_chunks():
@@ -589,6 +597,10 @@ def test_files_the_manifest_does_not_reference_are_ignored():
     hfs.copy(first_row_file, first_row_file.replace('-0000-4', '-1111-4', 1).replace('.parquet', '-orphan.parquet'))
     with hfs.open(f'{path}/rows/garbage.parquet', 'wb') as f:
         f.write(b'not parquet')
+    # Another write's file table, which lists that row file twice.
+    table = file_table(path, 'rows').read()
+    with hfs.open(file_table_path(path, 'rows').replace('.parquet', '-orphan.parquet'), 'wb') as f:
+        pq.write_table(pa.concat_tables([table.slice(0, 1), table]), f, store_schema=True)
 
     assert_reads_as(path, ht)
 
@@ -608,7 +620,7 @@ def test_row_partitions_with_no_rows_are_dropped():
     ht = ht.filter(hl.literal({'0', '1', '8', '9'}).contains(hl.str(ht.idx)))
     path = new_temp_file(extension='ht')
     write_columnar(ht, path)
-    assert sum(p['row_count'] == 0 for p in check_partitions_table(path)) == 3
+    assert sum(p['row_count'] == 0 for p in check_rows_file_table(path)) == 3
 
     actual = read_columnar(path)
     assert actual.n_partitions() == 2

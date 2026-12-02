@@ -80,7 +80,8 @@ class MatrixColumnarReader private (
   private val colFilePType: PStruct =
     ArrowSchemaConversion.fromArrowSchema(matrix.colsSchema, dataset.references)
 
-  // The columns file's UID is the row's position, which is the column index (spec section 4.4).
+  // The one column block's column file holds every column, so the UID, a row's position in it, is
+  // the column index (spec section 4.4).
   private val colsReader = ColumnarPartitionReader(
     colFilePType,
     ColumnarSchema.serialize(matrix.colsSchema),
@@ -117,7 +118,8 @@ class MatrixColumnarReader private (
       new MatrixColumnarReader(dataset, matrix, Some(r))
     )
 
-  override def columnCount: Option[Int] = Some(matrix.colCount)
+  // The number of columns is in the columns file table, which is read when the read is lowered.
+  override def columnCount: Option[Int] = None
 
   override def partitionCounts: Option[IndexedSeq[Long]] = None
 
@@ -205,22 +207,24 @@ class MatrixColumnarReader private (
 
   override def toString: String = s"MatrixColumnarReader($path)"
 
-  /** The columns, of type `colType`, from the columns file. */
-  private def cols(colType: TStruct): IR =
-    bindIR(dataset.readWholeFile(matrix.colsFile, colsReader, colType)) { cols =>
+  /** The columns, of type `colType`, from the column file of the one column block. */
+  private def cols(ctx: ExecuteContext, colType: TStruct): IR = {
+    val block = dataset.columnBlock(ctx, matrix)
+    bindIR(dataset.readWholeFile(block.file, colsReader, colType)) { cols =>
       If(
-        ArrayLen(cols) ceq I32(matrix.colCount),
+        ArrayLen(cols) ceq I32(block.colCount),
         cols,
         Die(
           strConcat(
-            s"columnar reader: the columns file has ",
+            s"columnar reader: the column file has ",
             ArrayLen(cols),
-            s" columns, but the manifest has ${matrix.colCount}",
+            s" columns, but the columns file table has ${block.colCount}",
           ),
           cols.typ,
         ),
       )
     }
+  }
 
   override def lowerGlobals(ctx: ExecuteContext, requestedGlobalsType: TStruct): IR = {
     val globals = dataset.globals(without(requestedGlobalsType, colsField))
@@ -230,16 +234,17 @@ class MatrixColumnarReader private (
         MakeStruct(requestedGlobalsType.fields.map { f =>
           f.name -> (
             if (f.name == colsField)
-              cols(elementStruct(f.typ))
+              cols(ctx, elementStruct(f.typ))
             else GetField(g, f.name)
           )
         })
       }
   }
 
-  /** The entries of type `entryType` of a row, from `entries`, its row of the entry file. */
-  private def assembleEntries(entries: Atom, entryType: TStruct): IR = {
-    val n = matrix.colCount
+  /** The entries of type `entryType` of a row, from `entries`, its row of the entry file, in a
+    * matrix table of `n` columns.
+    */
+  private def assembleEntries(entries: Atom, entryType: TStruct, n: Int): IR = {
     val lists = matrix.entryValidField +: entryType.fieldNames
     bindIRs(lists.map(GetField(entries, _)): _*) { case Seq(valid, fields @ _*) =>
       val entriesIR: IR = ToArray(mapIR(rangeIR(I32(n))) { j =>
@@ -275,6 +280,8 @@ class MatrixColumnarReader private (
     val readEntries = rowType.hasField(entriesField)
     val rowFileReader = dataset.forRead(dataset.rowsReader, intervals)
     val entryFileReader = dataset.forRead(entriesReader, intervals)
+    // The one column block holds every column, so each entry list has an element per column.
+    val columnCount = if (readEntries) dataset.columnBlock(ctx, matrix).colCount else 0
     dataset.lower(
       ctx,
       lowerGlobals(ctx, requestedType.globalType),
@@ -290,11 +297,13 @@ class MatrixColumnarReader private (
         if (readEntries) Row(rows, dataset.readerContext(p.entryFiles.head, r)) else Row(rows)
       },
       ctx => GetField(GetField(ctx, "rows"), "intervals"),
+      withEntryFiles = readEntries,
     ) { (ctx, readType) =>
       val rows = ReadPartition(GetField(ctx, "rows"), _: TStruct, rowFileReader)
       if (readEntries)
         readRowsAndEntries(
           readType,
+          columnCount,
           rows,
           ReadPartition(GetField(ctx, "entries"), _, entryFileReader),
         )
@@ -302,12 +311,13 @@ class MatrixColumnarReader private (
     }
   }
 
-  /** The rows of type `rowType`, which includes the entries, of a row partition: the rows of its
-    * row file, read by `readRowFile` given a type, zipped with those of its entry file, read by
-    * `readEntryFile`.
+  /** The rows of type `rowType`, which includes the entries, of a row partition of a matrix table
+    * of `columnCount` columns: the rows of its row file, read by `readRowFile` given a type, zipped
+    * with those of its entry file, read by `readEntryFile`.
     */
   private def readRowsAndEntries(
     rowType: TStruct,
+    columnCount: Int,
     readRowFile: TStruct => IR,
     readEntryFile: TStruct => IR,
   ): IR = {
@@ -332,7 +342,7 @@ class MatrixColumnarReader private (
         rowId ceq GetField(entries, entryFileUIDField),
         MakeStruct(rowType.fieldNames.map { name =>
           name -> (
-            if (name == entriesField) assembleEntries(entries, entryType)
+            if (name == entriesField) assembleEntries(entries, entryType, columnCount)
             else GetField(row, name)
           )
         }),

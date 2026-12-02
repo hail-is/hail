@@ -11,7 +11,7 @@ import scala.jdk.CollectionConverters._
 
 import java.util.regex.Pattern
 
-import org.json4s.{JArray, JInt, JNull, JObject, JString, JValue}
+import org.json4s.{JArray, JNull, JObject, JString, JValue}
 import org.json4s.jackson.JsonMethods
 import org.junit.jupiter.api.Test
 
@@ -47,13 +47,16 @@ class ColumnarManifestSuite {
   private def assertRejected(jv: JValue, message: String): Unit =
     interceptFatal(Pattern.quote(message))(parse(jv))
 
+  // The fixtures name every file but a row partition's with this UUID.
+  private val uuid = "00000000-0000-4000-8000-ffffffffffff"
+
   @Test def testReadsAKeyedTable(implicit ctx: ExecuteContext): Unit = {
     val m = ColumnarManifest.read(ctx.fs, fixture("keyed"))
     assertEq(m.key, FastSeq("idx"))
     assertEq(m.distinctlyKeyed, true)
     assertEq(m.rowIdField, "__row_id")
-    assertEq(m.partitionsFile, "partitions.parquet")
-    assertEq(m.globalsFile, Some("globals.parquet"))
+    assertEq(m.rowsFileTable, s"rows/files-$uuid.parquet")
+    assertEq(m.globalsFile, Some(s"globals-$uuid.parquet"))
     assertEq(
       m.rowsSchema.getFields.asScala.map(_.getName).toSeq,
       Seq("__row_id", "idx", "s", "f64", "f32", "i64", "b", "ms", "arr", "st"),
@@ -82,13 +85,13 @@ class ColumnarManifestSuite {
 
   @Test def testUsesTheManifestsFilePaths(implicit ctx: ExecuteContext): Unit = {
     val jv = edit(
-      edit(fixtureJson("keyed"), "partitions", "path")(Some(JString("elsewhere/p.parquet"))),
+      edit(fixtureJson("keyed"), "rows", "files", "path")(Some(JString("elsewhere/f.parquet"))),
       "globals",
       "file",
       "path",
     )(Some(JString("g.parquet")))
     val m = parse(jv)
-    assertEq(m.partitionsFile, "elsewhere/p.parquet")
+    assertEq(m.rowsFileTable, "elsewhere/f.parquet")
     assertEq(m.globalsFile, Some("g.parquet"))
   }
 
@@ -130,8 +133,9 @@ class ColumnarManifestSuite {
     assertEq(m.rowIdField, "__row_id")
     val mt = m.matrix.get
     assertEq(mt.colKey, FastSeq("col_idx"))
-    assertEq(mt.colCount, 4)
-    assertEq(mt.colsFile, "cols.parquet")
+    assertEq(mt.colsDistinctlyKeyed, true)
+    assertEq(mt.colsFileTable, s"cols/files-$uuid.parquet")
+    assertEq(mt.entriesFileTable, s"entries/files-$uuid.parquet")
     assertEq(mt.colIdxField, "__col_idx")
     assertEq(mt.entryValidField, "__entry_valid")
     assertEq(
@@ -148,8 +152,9 @@ class ColumnarManifestSuite {
     for (
       path <- Seq(
         Seq("cols", "extra"),
-        Seq("cols", "file", "extra"),
+        Seq("cols", "files", "extra"),
         Seq("entries", "extra"),
+        Seq("entries", "files", "extra"),
       )
     )
       assertRejected(edit(mtFixtureJson, path: _*)(Some(JNull)), "unknown field 'extra'")
@@ -158,25 +163,24 @@ class ColumnarManifestSuite {
     for (
       path <- Seq(
         Seq("entries"),
-        Seq("cols", "count"),
-        Seq("entries", "column_blocks"),
+        Seq("cols", "distinctly_keyed"),
+        Seq("cols", "files"),
+        Seq("entries", "files"),
         Seq("internal_fields", "col_idx"),
         Seq("internal_fields", "entry_valid"),
       )
     )
       assertRejected(edit(mtFixtureJson, path: _*)(None), s"missing field '${path.last}'")
 
-  @Test def testRejectsAnotherColumnsFileContainer(implicit ctx: ExecuteContext): Unit =
-    assertRejected(
-      edit(mtFixtureJson, "cols", "file", "container")(Some(JString("vortex"))),
-      "container 'vortex'",
-    )
+  @Test def testRejectsAnotherFileTableContainer(implicit ctx: ExecuteContext): Unit =
+    for (component <- Seq("rows", "cols", "entries"))
+      assertRejected(
+        edit(mtFixtureJson, component, "files", "container")(Some(JString("vortex"))),
+        s"unsupported container 'vortex' in '$component.files'",
+      )
 
   @Test def testRejectsTheLongLayout(implicit ctx: ExecuteContext): Unit =
     assertRejected(edit(mtFixtureJson, "entries", "layout")(Some(JString("long"))), "layout 'long'")
-
-  @Test def testRejectsANegativeColumnCount(implicit ctx: ExecuteContext): Unit =
-    assertRejected(edit(mtFixtureJson, "cols", "count")(Some(JInt(-1))), "'cols.count'")
 
   @Test def testRejectsAnUnknownColumnKeyField(implicit ctx: ExecuteContext): Unit =
     assertRejected(
@@ -184,30 +188,19 @@ class ColumnarManifestSuite {
       "column key field 'nope'",
     )
 
-  private def columnBlocks(blocks: (Int, Int)*): Option[JValue] =
-    Some(JArray(blocks.map { case (s, e) => JObject("start" -> JInt(s), "end" -> JInt(e)) }.toList))
-
-  @Test def testRejectsColumnBlocksThatDoNotCoverTheColumns(implicit ctx: ExecuteContext): Unit =
-    for (blocks <- Seq(Seq(), Seq(0 -> 3), Seq(1 -> 4), Seq(0 -> 2, 3 -> 4), Seq(0 -> 3, 2 -> 4)))
-      assertRejected(
-        edit(mtFixtureJson, "entries", "column_blocks")(columnBlocks(blocks: _*)),
-        "'entries.column_blocks' must be contiguous ranges that cover the 4 columns",
-      )
-
-  @Test def testRejectsMoreThanOneColumnBlock(implicit ctx: ExecuteContext): Unit =
+  @Test def testRejectsDistinctlyKeyedUnkeyedColumns(implicit ctx: ExecuteContext): Unit =
     assertRejected(
-      edit(mtFixtureJson, "entries", "column_blocks")(columnBlocks(0 -> 2, 2 -> 4)),
-      "only one column block",
+      edit(mtFixtureJson, "cols", "key")(Some(JArray(Nil))),
+      "unkeyed columns can't be distinctly_keyed",
     )
 
-  @Test def testAMatrixTableWithNoColumnsHasOneEmptyColumnBlock(implicit ctx: ExecuteContext)
-    : Unit = {
-    val jv = edit(
-      edit(mtFixtureJson, "cols", "count")(Some(JInt(0))),
-      "entries",
-      "column_blocks",
-    )(columnBlocks(0 -> 0))
-    assertEq(parse(jv).matrix.get.colCount, 0)
+  @Test def testRejectsTheNumberOfColumnsAndTheColumnBlocks(implicit ctx: ExecuteContext): Unit = {
+    // They are in the columns file table alone (spec section 4.1).
+    assertRejected(edit(mtFixtureJson, "cols", "count")(Some(JNull)), "unknown field 'count'")
+    assertRejected(
+      edit(mtFixtureJson, "entries", "column_blocks")(Some(JArray(Nil))),
+      "unknown field 'column_blocks'",
+    )
   }
 
   @Test def testLooksUpTheMatrixInternalFieldsByTheManifestsNames(implicit ctx: ExecuteContext)
@@ -237,7 +230,7 @@ class ColumnarManifestSuite {
         Seq("rows", "extra"),
         Seq("globals", "extra"),
         Seq("globals", "file", "extra"),
-        Seq("partitions", "extra"),
+        Seq("rows", "files", "extra"),
         Seq("internal_fields", "extra"),
       )
     )
@@ -246,16 +239,19 @@ class ColumnarManifestSuite {
 
   @Test def testRejectsMissingFields(implicit ctx: ExecuteContext): Unit = {
     val jv = fixtureJson("keyed")
-    for (path <- Seq(Seq("reference_genomes"), Seq("rows", "key"), Seq("partitions", "path")))
+    for (
+      path <- Seq(
+        Seq("reference_genomes"),
+        Seq("rows", "key"),
+        Seq("rows", "files"),
+        Seq("rows", "files", "path"),
+      )
+    )
       assertRejected(edit(jv, path: _*)(None), s"missing field '${path.last}'")
   }
 
   @Test def testRejectsAnotherContainer(implicit ctx: ExecuteContext): Unit = {
     val jv = fixtureJson("keyed")
-    assertRejected(
-      edit(jv, "partitions", "container")(Some(JString("vortex"))),
-      "container 'vortex'",
-    )
     assertRejected(
       edit(jv, "globals", "file", "container")(Some(JString("vortex"))),
       "container 'vortex'",
