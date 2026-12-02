@@ -173,6 +173,7 @@ export const batchQueryKeys = {
   billingProject: (billingProject: string) => ['billingProject', billingProject] as const,
   jobListPrefix: (batchId: number | string) => ['jobList', String(batchId)] as const,
   jobList: (batchId: number | string, params: JobListParams) => ['jobList', String(batchId), params] as const,
+  groupTree: (batchId: number | string) => ['groupTree', String(batchId)] as const,
   groupChildrenPrefix: (batchId: number | string) => ['groupChildren', String(batchId)] as const,
   groupChildren: (batchId: number | string, jobGroupId: number) => ['groupChildren', String(batchId), jobGroupId] as const,
   jobListBlockPrefix: (batchId: number | string) => ['jobListBlock', String(batchId)] as const,
