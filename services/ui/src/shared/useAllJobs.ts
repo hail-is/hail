@@ -23,34 +23,44 @@ function blockEnd(start: number): number {
   return start + BLOCK_SIZE - 1;
 }
 
+export interface Block {
+  jobs: JobListEntry[];
+  // stable_below_job_id as of the block's first request: only ids below it are sure to be all
+  // there in `jobs`.
+  stableBelow: number;
+}
+
 // Every job in the block [start, start + BLOCK_SIZE - 1]. A block only continues inside itself
 // when the parent-edge budget cut the page short; the continuation keeps the block's end, or it
 // would spill into the next block.
 export async function fetchBlock(
   api: HailApi, batchId: number | string, params: AllJobsParams, start: number, signal?: AbortSignal,
-): Promise<JobListEntry[]> {
+): Promise<Block> {
   const end = blockEnd(start);
   const jobs: JobListEntry[] = [];
+  let stableBelow: number | null = null;
   let from = start;
   for (;;) {
     const resp = await api.getJobList(batchId, {
       ...params, scanStartJobId: from, scanDirection: 'forward', limit: BLOCK_SIZE, maxScanSize: end - from + 1,
     }, signal);
     jobs.push(...resp.jobs);
+    stableBelow ??= resp.pagination.scan_range.stable_below_job_id;
     const next = resp.pagination.next_page;
-    if (next == null || next.scan_start_job_id > end) return jobs;
+    if (next == null || next.scan_start_job_id > end) return { jobs, stableBelow };
     from = next.scan_start_job_id;
   }
 }
 
-// A block stops polling once nothing in it can change: no update can still add jobs to it (it's
-// below stable_below_job_id), and every job in it has finished. The block holding scan_range.max
+// A block stops polling once nothing in it can change: no update could still add jobs to it when
+// it was fetched (it was below that response's stable_below_job_id; the range query's watermark is
+// from a different moment), and every job in it has finished. The block holding scan_range.max
 // never stops, so later updates that raise max are still noticed.
-export function isBlockFrozen(start: number, jobs: JobListEntry[], range: ScanRange): boolean {
+export function isBlockFrozen(start: number, block: Block, range: ScanRange): boolean {
   const end = blockEnd(start);
   if (range.max != null && start <= range.max && range.max <= end) return false;
-  if (end >= range.stable_below_job_id) return false;
-  return jobs.every((j) => TERMINAL_JOB_STATES.includes(j.state));
+  if (end >= block.stableBelow) return false;
+  return block.jobs.every((j) => TERMINAL_JOB_STATES.includes(j.state));
 }
 
 type Limiter = <T>(_fn: () => Promise<T>) => Promise<T>;
@@ -109,15 +119,15 @@ export function useAllJobs(
       queryKey: batchQueryKeys.jobListBlock(batchId, params, start),
       queryFn: ({ signal }: { signal: AbortSignal }) => limit(() => fetchBlock(api, batchId, params, start, signal)),
       enabled,
-      refetchInterval: (query: { state: { data?: JobListEntry[] } }) => {
-        const jobs = query.state.data;
-        return range && jobs && isBlockFrozen(start, jobs, range) ? false : refetchInterval;
+      refetchInterval: (query: { state: { data?: Block } }) => {
+        const block = query.state.data;
+        return range && block && isBlockFrozen(start, block, range) ? false : refetchInterval;
       },
     })),
   });
 
   if (range && blocks.every((b) => b.data)) {
-    lastComplete.current = { identity, jobs: blocks.flatMap((b) => b.data ?? []) };
+    lastComplete.current = { identity, jobs: blocks.flatMap((b) => b.data?.jobs ?? []) };
   }
 
   return {
