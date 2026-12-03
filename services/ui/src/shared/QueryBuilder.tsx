@@ -155,6 +155,9 @@ export function QueryBuilder({ fields, syntax, q, onSearch, onDirtyChange, empty
   const textError = mode === 'text' ? syntax.validate(textValue) : null;
   const textRepresentable = mode === 'text' && textError == null && syntax.parse(textValue, fields) != null;
   const draftQuery = mode === 'builder' ? syntax.build(rows, fields) : syntax.normalize(textValue);
+  // Rows can build a filter that's too large too.
+  const builderError = mode === 'builder' ? syntax.validate(draftQuery) : null;
+  const draftError = textError ?? builderError;
   const dirty = draftQuery !== q;
 
   const onDirtyChangeRef = useRef(onDirtyChange);
@@ -162,7 +165,7 @@ export function QueryBuilder({ fields, syntax, q, onSearch, onDirtyChange, empty
   useEffect(() => { onDirtyChangeRef.current?.(dirty); }, [dirty]);
 
   const commit = () => {
-    if (textError != null) return;
+    if (draftError != null) return;
     lastSyncedQ.current = draftQuery;
     onSearch(draftQuery);
   };
@@ -219,7 +222,7 @@ export function QueryBuilder({ fields, syntax, q, onSearch, onDirtyChange, empty
       )}
       <button
         type="submit"
-        disabled={!dirty || textError != null}
+        disabled={!dirty || draftError != null}
         className="px-3 py-1 bg-blue-500 text-white rounded text-sm hover:bg-blue-600 disabled:opacity-50 disabled:hover:bg-blue-500"
       >
         Search
@@ -315,6 +318,7 @@ export function QueryBuilder({ fields, syntax, q, onSearch, onDirtyChange, empty
 
               {actionRow}
             </div>
+            {builderError != null && <div className="text-sm text-red-600">{builderError}</div>}
           </div>
         ) : (
           <div className="min-h-32 w-full p-4 bg-slate-200 rounded-b rounded-tr space-y-3">
