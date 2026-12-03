@@ -143,6 +143,7 @@ function leafToDraft(leaf: JobListFilterLeaf, fields: readonly QueryFieldConfig[
   const config = fields.find((f) => f.field === leaf.field);
   if (!config?.operators.includes(leaf.op)) return null;
   if ((config.hasKey ?? false) !== (leaf.key !== undefined)) return null;
+  if (leaf.key !== undefined && typeof leaf.key !== 'string') return null;
   const { value } = leaf;
   if (!needsValue(config, leaf.op)) {
     if (value !== undefined) return null;
