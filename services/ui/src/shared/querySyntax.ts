@@ -136,7 +136,8 @@ export function jobListFilterText(filter: JobListFilter | null): string {
 
 function leafToDraft(leaf: JobListFilterLeaf, fields: readonly QueryFieldConfig[]): RowDraft | null {
   if (leaf.field === 'text' && typeof leaf.value === 'string') {
-    if (leaf.op === 'contains') return { kind: 'freetext', value: leaf.value };
+    // A quoted free-text row means an exact match, so a substring that's itself quoted is text-only.
+    if (leaf.op === 'contains') return /^".*"$/.test(leaf.value) ? null : { kind: 'freetext', value: leaf.value };
     if (leaf.op === '=') return { kind: 'freetext', value: `"${leaf.value}"` };
     return null;
   }
