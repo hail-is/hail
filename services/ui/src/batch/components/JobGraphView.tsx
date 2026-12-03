@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ROOT_JOB_GROUP_ID } from '../../shared/batchApi';
 import type { JobListEntry, JobState } from '../../shared/batchApi';
 import type { GroupTreeEntry } from '../hooks/useJobGroups';
@@ -115,6 +115,11 @@ export function JobGraphView({ jobs, groupTree, rootName, basePath, batchId }: {
 }): JSX.Element {
   const [selected, setSelected] = useState(ROOT_JOB_GROUP_ID);
   const [expanded, setExpanded] = useState(false);
+  // A modal <dialog> keeps focus inside it and closes on Escape.
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (expanded) dialogRef.current?.showModal();
+  }, [expanded]);
   const index = useMemo(() => buildGroupIndex(groupTree, rootName), [groupTree, rootName]);
   const options = useMemo(() => groupOptions(index), [index]);
   const { nodes, edges } = useMemo(() => buildJobGraph(jobs, index, selected), [jobs, index, selected]);
@@ -152,17 +157,22 @@ export function JobGraphView({ jobs, groupTree, rootName, basePath, batchId }: {
       <div className="h-[600px] border border-zinc-200 rounded">{!expanded && graph}</div>
 
       {expanded && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
-          <div className="bg-white rounded shadow-lg w-full h-full max-w-[95vw] p-4 flex flex-col gap-2">
+        <dialog
+          ref={dialogRef}
+          aria-label="Job graph"
+          onClose={() => { setExpanded(false); }}
+          className="p-0 rounded shadow-lg w-[95vw] h-[95vh] max-w-[95vw] max-h-[95vh] backdrop:bg-black/40"
+        >
+          <div className="w-full h-full p-4 flex flex-col gap-2">
             <div className="flex justify-between items-center">
               {controls}
-              <button type="button" className="text-xs text-sky-600 hover:underline" onClick={() => { setExpanded(false); }}>
+              <button type="button" className="text-xs text-sky-600 hover:underline" onClick={() => { dialogRef.current?.close(); }}>
                 Close
               </button>
             </div>
             <div className="flex-1 border border-zinc-200 rounded">{graph}</div>
           </div>
-        </div>
+        </dialog>
       )}
     </div>
   );
