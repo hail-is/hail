@@ -34,5 +34,12 @@ export function BatchTimingPanel({ api, basePath, batch, live }: {
       <div className="flex items-center gap-2 text-sm text-zinc-500"><SpinnerIcon className="text-sky-600" /> Loading job timing&hellip;</div>
     );
   }
-  return <JobTimingChart jobs={jobs} basePath={basePath} batchId={batch.id} />;
+  return (
+    <>
+      {error != null && (
+        <p className="mb-2 text-xs text-red-600">Couldn&apos;t refresh job timing, showing the last loaded data: {errorMessage(error)}</p>
+      )}
+      <JobTimingChart jobs={jobs} basePath={basePath} batchId={batch.id} />
+    </>
+  );
 }
