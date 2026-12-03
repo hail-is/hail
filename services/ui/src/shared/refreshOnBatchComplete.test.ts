@@ -12,7 +12,7 @@ function job(id: number, state: JobState): JobListEntry {
 }
 
 describe('refreshJobsAfterCompletion', () => {
-  it('invalidates job lists, the block range and unfinished blocks, but not finished blocks, multi-window pages or other batches', async () => {
+  it('invalidates job lists, job groups, the block range and unfinished blocks, but not finished blocks, multi-window pages or other batches', async () => {
     const client = createTestQueryClient();
     const params = { recursive: true };
     const keys = {
@@ -21,6 +21,7 @@ describe('refreshJobsAfterCompletion', () => {
       running: batchQueryKeys.jobListBlock(7, params, 1001),
       finished: batchQueryKeys.jobListBlock(7, params, 1),
       otherBatch: batchQueryKeys.jobList(8, { recursive: true, limit: 0 }),
+      groupChildren: batchQueryKeys.groupChildren(7, 0),
       onePage: batchQueryKeys.jobList(7, { recursive: true, limit: 50 }),
       multiWindowPage: batchQueryKeys.jobList(7, { recursive: true, limit: 50, filter: { field: 'name', op: 'contains', value: 'x' } }),
     };
@@ -29,6 +30,7 @@ describe('refreshJobsAfterCompletion', () => {
     client.setQueryData(keys.running, { jobs: [job(1001, 'Running')], stableBelow: 2001 });
     client.setQueryData(keys.finished, { jobs: [job(1, 'Success')], stableBelow: 2001 });
     client.setQueryData(keys.otherBatch, {});
+    client.setQueryData(keys.groupChildren, { groups: [], truncated: false });
     client.setQueryData(keys.onePage, { pages: [{}], pageParams: [{}] });
     client.setQueryData(keys.multiWindowPage, { pages: [{}, {}], pageParams: [{}, {}] });
 
@@ -40,6 +42,7 @@ describe('refreshJobsAfterCompletion', () => {
     expect(invalidated(keys.running)).toBe(true);
     expect(invalidated(keys.finished)).toBe(false);
     expect(invalidated(keys.otherBatch)).toBe(false);
+    expect(invalidated(keys.groupChildren)).toBe(true);
     expect(invalidated(keys.onePage)).toBe(true);
     expect(invalidated(keys.multiWindowPage)).toBe(false);
   });
