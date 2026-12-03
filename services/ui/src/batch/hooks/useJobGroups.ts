@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
 import { batchQueryKeys, ROOT_JOB_GROUP_ID } from '../../shared/batchApi';
 import type { Batch, HailApi, JobGroup } from '../../shared/batchApi';
+import { createLimiter } from '../../shared/useAllJobs';
 
 // A group with more sub-groups than this shows only the first ones (the API pages 50 at a time).
 export const MAX_CHILD_GROUPS = 1000;
@@ -65,19 +66,33 @@ export interface GroupTreeEntry {
 
 // Stop walking past this many groups; deeper ones are left out of the tree.
 export const MAX_TREE_GROUPS = 1000;
+const MAX_TREE_REQUESTS_IN_FLIGHT = 6;
 
 // Every group under the root, breadth first, each with its parent. Each group's children come
 // from (and land in) the same cache entries the group tree uses.
 export async function fetchJobGroupTree(
   queryClient: QueryClient, api: HailApi, batchId: number | string,
 ): Promise<{ groups: GroupTreeEntry[]; truncated: boolean }> {
+  const limit = createLimiter(MAX_TREE_REQUESTS_IN_FLIGHT);
   const groups: GroupTreeEntry[] = [];
+  let found = 0;
   let truncated = false;
   let frontier = [ROOT_JOB_GROUP_ID];
   while (frontier.length > 0 && !truncated) {
-    const levels = await Promise.all(frontier.map((id) => queryClient.fetchQuery(jobGroupChildrenQuery(api, batchId, id))));
+    // The budget is checked as each request starts, not once a level is done: a level can be
+    // hundreds of groups wide.
+    const levels = await Promise.all(frontier.map((id) => limit(async () => {
+      if (found > MAX_TREE_GROUPS) return null;
+      const children = await queryClient.fetchQuery(jobGroupChildrenQuery(api, batchId, id));
+      found += children.groups.length;
+      return children;
+    })));
     const next: number[] = [];
     levels.forEach((children, i) => {
+      if (children == null) {
+        truncated = true;
+        return;
+      }
       truncated ||= children.truncated;
       for (const group of children.groups) {
         groups.push({ group, parentId: frontier[i] });
