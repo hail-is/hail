@@ -66,4 +66,11 @@ describe('transitiveReduction', () => {
     const edges = [{ source: 'a', target: 'b' }, { source: 'b', target: 'c' }, { source: 'a', target: 'c' }];
     expect(transitiveReduction(['a', 'b', 'c'], edges)).toEqual(edges.slice(0, 2));
   });
+
+  it('keeps every edge of a graph with a cycle, instead of recursing forever', () => {
+    const edges = [
+      { source: 'x', target: 'y' }, { source: 'y', target: 'x' }, { source: 'x', target: 'z' }, { source: 'y', target: 'z' },
+    ];
+    expect(transitiveReduction(['x', 'y', 'z'], edges)).toEqual(edges);
+  });
 });
