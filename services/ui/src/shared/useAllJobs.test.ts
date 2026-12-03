@@ -64,7 +64,7 @@ describe('fetchBlock', () => {
 
   it('asks for the block as one bounded window', async () => {
     fetchMock.mockImplementation(() => ok(response([job(1001)], 2001)));
-    expect((await fetchBlock(api, 7, { recursive: true }, 1001)).map((j) => j.job_id)).toEqual([1001]);
+    expect((await fetchBlock(api, 7, { recursive: true }, 1001)).jobs.map((j) => j.job_id)).toEqual([1001]);
     expect(calls()).toHaveLength(1);
     expect(calls()[0].get('scan_start_job_id')).toBe('1001');
     expect(calls()[0].get('max_scan_size')).toBe(String(BLOCK_SIZE));
@@ -75,15 +75,22 @@ describe('fetchBlock', () => {
     fetchMock
       .mockImplementationOnce(() => ok(response([job(1001), job(1002)], 1003)))
       .mockImplementationOnce(() => ok(response([job(1003)], 2001)));
-    expect((await fetchBlock(api, 7, { recursive: true, include: ['parent_ids'] }, 1001)).map((j) => j.job_id)).toEqual([1001, 1002, 1003]);
+    expect((await fetchBlock(api, 7, { recursive: true, include: ['parent_ids'] }, 1001)).jobs.map((j) => j.job_id)).toEqual([1001, 1002, 1003]);
     expect(calls()[1].get('scan_start_job_id')).toBe('1003');
     // 1003..2000: the rest of the block, not another 1,000 ids.
     expect(calls()[1].get('max_scan_size')).toBe('998');
   });
+
+  it("keeps the first response's stable_below_job_id, which the whole block was read under", async () => {
+    fetchMock
+      .mockImplementationOnce(() => ok(response([job(1001)], 1002, range(1, 3000, 1500))))
+      .mockImplementationOnce(() => ok(response([job(1002)], 2001, range(1, 3000, 3001))));
+    expect((await fetchBlock(api, 7, { recursive: true }, 1001)).stableBelow).toBe(1500);
+  });
 });
 
 describe('isBlockFrozen', () => {
-  const done = [job(1), job(2, 'Failed')];
+  const done = { jobs: [job(1), job(2, 'Failed')], stableBelow: 2501 };
 
   it('freezes a finished block that no update can still add to', () => {
     expect(isBlockFrozen(1, done, range(1, 2500, 2501))).toBe(true);
@@ -94,11 +101,11 @@ describe('isBlockFrozen', () => {
   });
 
   it('keeps polling a block an uncommitted update could still add jobs to', () => {
-    expect(isBlockFrozen(1, done, range(1, 2500, 900))).toBe(false);
+    expect(isBlockFrozen(1, { ...done, stableBelow: 900 }, range(1, 2500, 2501))).toBe(false);
   });
 
   it('keeps polling while any job in the block is unfinished', () => {
-    expect(isBlockFrozen(1, [job(1), job(2, 'Running')], range(1, 2500, 2501))).toBe(false);
+    expect(isBlockFrozen(1, { ...done, jobs: [job(1), job(2, 'Running')] }, range(1, 2500, 2501))).toBe(false);
   });
 });
 
