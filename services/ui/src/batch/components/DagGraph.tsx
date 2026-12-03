@@ -32,23 +32,37 @@ function nodeSize(weight: number | undefined): { width: number; height: number }
 // Drops each edge u→v that's implied by a longer path from u to v (A→B→C makes A→C redundant).
 // Job graphs often have such shortcuts, e.g. a cleanup job depending on a setup job and on
 // everything after it, and they add clutter and crossings without adding information.
+//
+// Collapsing job groups into single nodes can make cycles (X→Y and Y→X when jobs alternate
+// between the groups). Edges in a cycle can each make the other look redundant, so a graph with
+// one keeps all its edges.
 export function transitiveReduction(nodeIds: string[], edges: DagEdge[]): DagEdge[] {
   const children = new Map<string, string[]>(nodeIds.map((id) => [id, []]));
   for (const e of edges) children.get(e.source)?.push(e.target);
 
   const reach = new Map<string, Set<string>>();
+  const visiting = new Set<string>();
+  let cyclic = false;
   const reachableFrom = (id: string): Set<string> => {
     const cached = reach.get(id);
     if (cached) return cached;
     const result = new Set<string>();
+    if (visiting.has(id)) {
+      cyclic = true;
+      return result;
+    }
+    visiting.add(id);
     for (const child of children.get(id) ?? []) {
       result.add(child);
       for (const r of reachableFrom(child)) result.add(r);
     }
+    visiting.delete(id);
     reach.set(id, result);
     return result;
   };
 
+  for (const id of nodeIds) reachableFrom(id);
+  if (cyclic) return edges;
   return edges.filter((e) => !(children.get(e.source) ?? []).some((c) => c !== e.target && reachableFrom(c).has(e.target)));
 }
 
