@@ -39,6 +39,9 @@ export function BatchGraphPanel({ api, basePath, batch, live }: {
   }
   return (
     <>
+      {loadError != null && (
+        <p className="mb-2 text-xs text-red-600">Couldn&apos;t refresh the job graph, showing the last loaded data: {errorMessage(loadError)}</p>
+      )}
       {tree.data.truncated && (
         <p className="mb-2 text-xs text-zinc-500">This batch has too many job groups to list them all; jobs in the rest are drawn under the batch.</p>
       )}
