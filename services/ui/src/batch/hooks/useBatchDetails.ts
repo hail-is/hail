@@ -6,6 +6,7 @@ import type {
 } from '../../shared/batchApi';
 import { createJobListFilterSyntax, parseJobListFilter } from '../../shared/querySyntax';
 import type { QuerySyntax } from '../../shared/querySyntax';
+import { useRefreshOnBatchComplete } from '../../shared/refreshOnBatchComplete';
 import { useJobListCount, useJobListPage } from '../../shared/useJobList';
 
 export interface UseBatchDetailsResult {
@@ -142,6 +143,7 @@ export function useBatchDetails(basePath: string, batchId: string): UseBatchDeta
   });
   const batch = batchQuery.data ?? null;
   const live = batch != null && !batch.complete && autoRefresh;
+  useRefreshOnBatchComplete(batchId, batch?.complete);
 
   // Only for the badge's tooltip; a failure just leaves the plain billing project name.
   const billingProjectQuery = useQuery({
