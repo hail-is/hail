@@ -54,6 +54,7 @@ describe('jobListFilterSyntax', () => {
     expect(syntax.parse('{"and":[{"field":"colour","op":"=","value":"red"}]}', fields)).toBeNull();
     expect(syntax.parse('{"and":[{"field":"cost","op":"=","value":1}]}', fields)).toBeNull();
     expect(syntax.parse('{"and": [', fields)).toBeNull();
+    expect(syntax.parse('{"and":[{"field":"attribute","key":7,"op":"exists"}]}', fields)).toBeNull();
   });
 
   it('normalizes key order, whitespace and a bare leaf to one canonical text', () => {
