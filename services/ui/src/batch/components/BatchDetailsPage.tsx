@@ -477,9 +477,13 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
           ) : jobs.length === 0 && (
             <div className="py-4 text-center text-sm text-zinc-500">No jobs on this page.</div>
           ))}
-          {pageRefreshPaused && (
+          {pageRefreshPaused != null && (
             <div className="pt-2 flex items-center justify-center gap-2 text-sm text-zinc-500">
-              <span>This page took several searches to fill, so it isn't refreshed automatically.</span>
+              <span>
+                {pageRefreshPaused === 'stopped'
+                  ? "This page's search was stopped, so it isn't refreshed automatically."
+                  : "This page took several searches to fill, so it isn't refreshed automatically."}
+              </span>
               <button
                 type="button"
                 onClick={rescan}

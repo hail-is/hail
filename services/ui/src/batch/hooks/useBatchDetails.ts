@@ -35,9 +35,9 @@ export interface UseBatchDetailsResult {
   // Set while a sparse filter's page is still filling in, or after it was stopped short.
   scanProgress: ScanProgress | null;
   stopScan: () => void;
-  // Auto-refresh is on but this page isn't polled: it took more than one request to fill, or was
-  // stopped. `rescan` refreshes it by hand.
-  pageRefreshPaused: boolean;
+  // Why auto-refresh is on but this page isn't polled: it was stopped, or took more than one
+  // request to fill. `rescan` refreshes it by hand.
+  pageRefreshPaused: 'stopped' | 'multiWindow' | null;
   rescanning: boolean;
   rescan: () => void;
   setSearch: (_filter: string) => void;
@@ -226,8 +226,8 @@ export function useBatchDetails(basePath: string, batchId: string): UseBatchDeta
     ranOffEnd: page.ranOffEnd ?? null,
     scanProgress: jobsQuery.progress,
     stopScan: jobsQuery.stop,
-    pageRefreshPaused: live && !jobsQuery.filling && !jobsQuery.isPlaceholderData
-      && (jobsQuery.chunkCount > 1 || jobsQuery.stopped),
+    pageRefreshPaused: !live || jobsQuery.filling || jobsQuery.isPlaceholderData ? null
+      : jobsQuery.stopped ? 'stopped' : jobsQuery.chunkCount > 1 ? 'multiWindow' : null,
     rescanning: jobsQuery.isFetching && !jobsQuery.filling && !jobsQuery.isPlaceholderData,
     rescan: jobsQuery.rescan,
     setSearch,

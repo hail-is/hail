@@ -214,7 +214,7 @@ describe('filling a page', () => {
     expect(result.current.scanProgress).toBeNull();
     expect(result.current.hasPreviousPage).toBe(false);
     // A live batch, but this page took three requests: it isn't polled.
-    expect(result.current.pageRefreshPaused).toBe(true);
+    expect(result.current.pageRefreshPaused).toBe('multiWindow');
 
     act(() => { result.current.goToNextPage(); });
     await waitFor(() => { expect(tableCalls().some((p) => p.get('scan_start_job_id') === '40048')).toBe(true); });
@@ -223,7 +223,7 @@ describe('filling a page', () => {
   it('polls a page that filled in one window', async () => {
     const { result } = renderHookWithClient(() => useBatchDetails('/batch', '7'));
     await waitFor(() => { expect(result.current.jobs?.map((j) => j.job_id)).toEqual([1, 2]); });
-    expect(result.current.pageRefreshPaused).toBe(false);
+    expect(result.current.pageRefreshPaused).toBe(null);
     // `limit` ended the window, so it isn't continued even though the page is short.
     expect(tableCalls()).toHaveLength(1);
   });
@@ -242,7 +242,7 @@ describe('filling a page', () => {
     act(() => { result.current.stopScan(); });
     await waitFor(() => { expect(result.current.scanProgress?.stopped).toBe(true); });
     expect(result.current.jobs?.map((j) => j.job_id)).toEqual([1, 2]);
-    expect(result.current.pageRefreshPaused).toBe(true);
+    expect(result.current.pageRefreshPaused).toBe('stopped');
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
     expect(tableCalls()).toHaveLength(2);
 
