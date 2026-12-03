@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import type { Query, QueryClient } from '@tanstack/react-query';
+import type { InfiniteData, Query, QueryClient } from '@tanstack/react-query';
 import { batchQueryKeys, TERMINAL_JOB_STATES } from './batchApi';
 import type { Block } from './useAllJobs';
 
@@ -10,11 +10,21 @@ function isFinishedBlock(query: Query): boolean {
   return typeof data?.stableBelow === 'number' && (data.jobs ?? []).every((j) => TERMINAL_JOB_STATES.includes(j.state));
 }
 
+// A table page that took several scan windows to fill isn't polled either, and refetching it would
+// re-run the whole scan; it has its own Refresh button.
+function isMultiWindowPage(query: Query): boolean {
+  const data = query.state.data as Partial<InfiniteData<unknown>> | undefined;
+  return (data?.pages?.length ?? 0) > 1;
+}
+
 // Job queries stop polling once their batch is complete, but each one's last poll can predate the
 // final job states, so they're fetched once more.
 export function refreshJobsAfterCompletion(queryClient: QueryClient, batchId: number | string): Promise<void> {
   return Promise.all([
-    queryClient.invalidateQueries({ queryKey: batchQueryKeys.jobListPrefix(batchId) }),
+    queryClient.invalidateQueries({
+      queryKey: batchQueryKeys.jobListPrefix(batchId),
+      predicate: (query) => !isMultiWindowPage(query),
+    }),
     queryClient.invalidateQueries({
       queryKey: batchQueryKeys.jobListBlockPrefix(batchId),
       predicate: (query) => !isFinishedBlock(query),
