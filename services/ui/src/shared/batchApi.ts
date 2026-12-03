@@ -152,6 +152,7 @@ export const batchQueryKeys = {
   billingProject: (billingProject: string) => ['billingProject', billingProject] as const,
   jobListPrefix: (batchId: number | string) => ['jobList', String(batchId)] as const,
   jobList: (batchId: number | string, params: JobListParams) => ['jobList', String(batchId), params] as const,
+  jobListBlockPrefix: (batchId: number | string) => ['jobListBlock', String(batchId)] as const,
   jobListBlock: (batchId: number | string, params: JobListParams, blockStart: number | 'range') =>
     ['jobListBlock', String(batchId), params, blockStart] as const,
 };

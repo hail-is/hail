@@ -13,6 +13,7 @@ import { batchQueryKeys, createHailApi } from '../shared/batchApi';
 import type { Batch, HailApi, JobListEntry, JobListFilter, JobListPageLink, JobState } from '../shared/batchApi';
 import { QueryProvider } from '../shared/queryClient';
 import { useAllJobs } from '../shared/useAllJobs';
+import { useRefreshOnBatchComplete } from '../shared/refreshOnBatchComplete';
 
 const REFRESH_INTERVAL_MS = 30_000;
 
@@ -779,6 +780,7 @@ function PrPage({ basePath, batchBaseUrl, wbIndex, prNumber }: {
   });
   const batchStatus = batchQuery.data ?? null;
   const live = batchStatus != null && !batchStatus.complete && autoRefresh;
+  useRefreshOnBatchComplete(batchId, batchStatus?.complete);
   const allJobs = useAllJobs(
     api, batchId ?? 0, { jobGroupIds: [0], recursive: true, include: ['exit_code'] },
     { enabled: batchId !== undefined, refetchInterval: live ? REFRESH_INTERVAL_MS : false },
