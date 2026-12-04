@@ -18,16 +18,13 @@ trait ExecutionCache extends Serializable {
 }
 
 case object ExecutionCache {
-  case object Flags {
-    val UseFastRestarts = "use_fast_restarts"
-    val Cachedir = "cachedir"
-  }
-
   def fromFlags(flags: HailFeatureFlags, fs: FS, tmpdir: String): ExecutionCache =
-    if (Option(flags.get(Flags.UseFastRestarts)).isEmpty) noCache
+    if (Option(flags.get(HailFeatureFlags.ExecutionCache.UseFastRestarts)).isEmpty) noCache
     else fsCache(
       fs,
-      Option(flags.get(Flags.Cachedir)).getOrElse(s"$tmpdir/hail/${is.hail.PipVersion}"),
+      Option(flags.get(HailFeatureFlags.ExecutionCache.Cachedir)).getOrElse(
+        s"$tmpdir/hail/${is.hail.PipVersion}"
+      ),
     )
 
   def fsCache(fs: FS, cachedir: String): ExecutionCache = {

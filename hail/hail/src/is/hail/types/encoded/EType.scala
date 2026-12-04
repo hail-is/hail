@@ -1,5 +1,6 @@
 package is.hail.types.encoded
 
+import is.hail.HailFeatureFlags
 import is.hail.annotations.Region
 import is.hail.asm4s.{coerce => _, _}
 import is.hail.backend.ExecuteContext
@@ -360,7 +361,7 @@ object EType extends Logging {
     case TBoolean => EBoolean(r.required)
     case TBinary => EBinary(r.required)
     case TString => EBinary(r.required)
-    case TLocus(_) if ctx.flags.isDefined(EType.Flags.UseUnstableEncodings) =>
+    case TLocus(_) if ctx.flags.isDefined(HailFeatureFlags.EType.UseUnstableEncodings) =>
       EVarint(r.required)
     case TLocus(_) =>
       EBaseStruct(
@@ -509,10 +510,5 @@ object EType extends Logging {
       case x => throw new UnsupportedOperationException(s"Couldn't parse $x ${it.toIndexedSeq}")
 
     }
-  }
-
-  object Flags {
-    val UseUnstableEncodings = "use_unstable_encodings"
-    val UseUnstableEncodingsVar = "HAIL_DEV_USE_UNSTABLE_ENCODINGS"
   }
 }

@@ -1,5 +1,6 @@
 package is.hail.expr.ir
 
+import is.hail.HailFeatureFlags.Optimize.Optimize
 import is.hail.annotations._
 import is.hail.asm4s._
 import is.hail.backend.{ExecuteContext, HailTaskContext}
@@ -9,7 +10,6 @@ import is.hail.collection.implicits._
 import is.hail.expr.ir.analyses.PartitionCounts
 import is.hail.expr.ir.defs._
 import is.hail.expr.ir.lowering.{ExecuteRelational, LoweringContext, LoweringPipeline}
-import is.hail.expr.ir.lowering.Optimize.Flags.Optimize
 import is.hail.io.BufferSpec
 import is.hail.linalg.BlockMatrix
 import is.hail.rvd.RVDContext
