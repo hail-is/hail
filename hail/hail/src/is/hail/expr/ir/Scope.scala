@@ -1,37 +1,5 @@
 package is.hail.expr.ir
 
-import is.hail.expr.ir.defs.{
-  AggArrayPerElement, AggExplode, AggFilter, AggFold, AggGroupBy, ApplyAggOp, ApplyScanOp, Block,
-}
-
-object UsesAggEnv {
-  def apply(ir0: BaseIR, i: Int): Boolean = ir0 match {
-    case Block(bindings, _) if i < bindings.length =>
-      bindings(i).scope == Scope.AGG
-    case AggGroupBy(_, _, false) => i == 0
-    case AggFilter(_, _, false) => i == 0
-    case AggExplode(_, _, _, false) => i == 0
-    case AggArrayPerElement(_, _, _, _, _, false) => i == 0
-    case ApplyAggOp(initOp, _, _) => i >= initOp.length
-    case AggFold(_, _, _, _, _, false) => i == 1
-    case _ => false
-  }
-}
-
-object UsesScanEnv {
-  def apply(ir0: BaseIR, i: Int): Boolean = ir0 match {
-    case Block(bindings, _) if i < bindings.length =>
-      bindings(i).scope == Scope.SCAN
-    case AggGroupBy(_, _, true) => i == 0
-    case AggFilter(_, _, true) => i == 0
-    case AggExplode(_, _, _, true) => i == 0
-    case AggArrayPerElement(_, _, _, _, _, true) => i == 0
-    case ApplyScanOp(initOp, _, _) => i >= initOp.length
-    case AggFold(_, _, _, _, _, true) => i == 1
-    case _ => false
-  }
-}
-
 sealed trait Scope {
   import Scope.{AGG, EVAL, SCAN}
 
