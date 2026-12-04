@@ -407,7 +407,7 @@ class TableStage(
               initFromSerializedStates,
               StreamFor(part, TableIR.rowName, aggs.seqPerElt),
             )),
-            WriteValue(aggSigs.valuesOp, Str(tmpDir) + UUID4(), writer),
+            WriteValue(aggSigs.valuesOp, Str(tmpDir) + UUID(4), writer),
             aggSigs.states,
           ),
         )
@@ -440,7 +440,7 @@ class TableStage(
                     ) { (context, _) =>
                       RunAgg(
                         combineGroup(context, false),
-                        WriteValue(aggSigs.valuesOp, Str(tmpDir) + UUID4(), writer),
+                        WriteValue(aggSigs.valuesOp, Str(tmpDir) + UUID(4), writer),
                         aggSigs.states,
                       )
                     },
@@ -1388,7 +1388,7 @@ object LowerTableIR extends Logging {
                         initFromSerializedStates,
                         StreamFor(part, TableIR.rowName, aggs.seqPerElt.deepCopy),
                       )),
-                      WriteValue(aggSigs.valuesOp, Str(tmpDir) + UUID4(), writer),
+                      WriteValue(aggSigs.valuesOp, Str(tmpDir) + UUID(4), writer),
                       aggSigs.states,
                     ),
                   )
@@ -1445,7 +1445,7 @@ object LowerTableIR extends Logging {
                                   ) { case (contexts, _) =>
                                     RunAgg(
                                       combineGroup(contexts),
-                                      WriteValue(aggSigs.valuesOp, Str(tmpDir) + UUID4(), writer),
+                                      WriteValue(aggSigs.valuesOp, Str(tmpDir) + UUID(4), writer),
                                       aggSigs.states,
                                     )
                                   }
@@ -1476,7 +1476,7 @@ object LowerTableIR extends Logging {
                   //
                   // The starting state for `last` is an array of a single empty aggregation state.
                   bindIR(upPass) { aggStack =>
-                    val freshState = WriteValue(initStateRef.ir, Str(tmpDir) + UUID4(), writer)
+                    val freshState = WriteValue(initStateRef.ir, Str(tmpDir) + UUID(4), writer)
                     tailLoop(TArray(TString), aggStack.len - 1, MakeArray(freshState), 0) {
                       case (recur, Seq(level, last, iteration)) =>
                         If(
@@ -1510,7 +1510,7 @@ object LowerTableIR extends Logging {
                                     .bind(aggSigs.initFromSerializedValueOp),
                                   ReadValue(elt, reader, reader.spec.encodedVirtualType)
                                     .bind(aggSigs.combOpValues),
-                                  WriteValue(aggSigs.valuesOp, Str(tmpDir) + UUID4(), writer),
+                                  WriteValue(aggSigs.valuesOp, Str(tmpDir) + UUID(4), writer),
                                   aggSigs.states,
                                 ))
                               }

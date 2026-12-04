@@ -746,7 +746,10 @@ object IRParser {
       case "F32" => done(F32(float32_literal(it)))
       case "F64" => done(F64(float64_literal(it)))
       case "Str" => done(Str(string_literal(it)))
-      case "UUID4" => done(UUID4(identifier(it)))
+      case "UUID" =>
+        val version = int32_literal(it)
+        val id = identifier(it)
+        done(UUID(version, id))
       case "True" => done(True())
       case "False" => done(False())
       case "Literal" => value_ir_Literal(ctx, env)(it)

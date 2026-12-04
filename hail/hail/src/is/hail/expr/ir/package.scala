@@ -18,6 +18,7 @@ import is.hail.utils.fatal
 import scala.collection.BufferedIterator
 import scala.collection.immutable.ArraySeq
 
+import java.security.SecureRandom
 import java.util.UUID
 
 import org.apache.commons.lang3.StringUtils
@@ -47,6 +48,20 @@ package object ir extends CompileOps with LowerPriorityImplicits {
   def freshName(): Name = Name(genUID())
 
   def uuid4(): String = UUID.randomUUID().toString
+
+  private[this] lazy val uuid7Rng = new SecureRandom()
+
+  /** A version 7 UUID (RFC 9562): a 48-bit big-endian Unix timestamp in milliseconds, followed by
+    * the version and variant bits, with the remaining 74 bits random.
+    */
+  def uuid7(): String = {
+    val millis = System.currentTimeMillis()
+    val randA = uuid7Rng.nextInt() & 0xfff
+    val randB = uuid7Rng.nextLong() & 0x3fffffffffffffffL
+    val msb = (millis << 16) | 0x7000L | randA
+    val lsb = randB | 0x8000000000000000L
+    new UUID(msb, lsb).toString
+  }
 
   // Build consistent expression for a filter-condition with keep polarity,
   // using Let to manage missing-ness.

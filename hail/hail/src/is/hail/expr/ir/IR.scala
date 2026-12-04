@@ -691,8 +691,8 @@ package defs {
 
   package exts {
 
-    abstract class UUID4CompanionExt {
-      def apply(): UUID4 = UUID4(genUID())
+    abstract class UUIDCompanionExt {
+      def apply(version: Int): UUID = UUID(version, genUID())
     }
 
     abstract class MakeArrayCompanionExt {

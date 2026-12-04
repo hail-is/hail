@@ -4,7 +4,7 @@ import is.hail.annotations.Region
 import is.hail.asm4s._
 import is.hail.backend.ExecuteContext
 import is.hail.expr.Nat
-import is.hail.expr.ir.defs.{MetadataWriter, Str, UUID4, WriteMetadata, WriteValue}
+import is.hail.expr.ir.defs.{MetadataWriter, Str, UUID, WriteMetadata, WriteValue}
 import is.hail.expr.ir.lowering.{BlockMatrixStage2, LowererUnsupportedOperation}
 import is.hail.io.TypedCodecSpec
 import is.hail.io.fs.FS
@@ -78,7 +78,7 @@ case class BlockMatrixNativeWriter(
     val writer = ETypeValueWriter(spec)
 
     val paths = s.collectBlocks(evalCtx, "block_matrix_native_writer") { (_, idx, block) =>
-      val suffix = strConcat("parts/part-", idx, UUID4())
+      val suffix = strConcat("parts/part-", idx, UUID(4))
       val filepath = strConcat(s"$path/", suffix)
       WriteValue(block, filepath, writer)
     }
