@@ -310,6 +310,12 @@ object PruneDeadFields extends Logging {
                 oldIdx += 1
               }
               TTuple(subFields.result())
+            case td: TDict =>
+              val subDicts = children.map(_.asInstanceOf[TDict])
+              TDict(
+                unifySeq(td.keyType, subDicts.map(_.keyType)),
+                unifySeq(td.valueType, subDicts.map(_.valueType)),
+              )
             case ta: TArray =>
               TArray(unifySeq(ta.elementType, children.map(TIterable.elementType)))
             case ts: TStream =>
@@ -1394,6 +1400,21 @@ object PruneDeadFields extends Logging {
       elementType(valsState.requireFieldsInElt(key).newType)
     }
 
+    def iterableWithElement(childType: Type, eltType: Type): Type =
+      childType match {
+        case _: TArray => TArray(eltType)
+        case _: TStream => TStream(eltType)
+        case _: TSet => childType
+        case TDict(k, v) =>
+          TDict(k, tcoerce[TStruct](eltType).selfField("value").fold(minimal(v))(_.typ))
+      }
+
+    def keyValueStream(childType: Type, valueType: Type): Type =
+      TStream(tcoerce[TBaseStruct](elementType(childType)) match {
+        case s: TStruct => TStruct(s.fields(0).name -> s.types(0), s.fields(1).name -> valueType)
+        case t: TTuple => TTuple(FastSeq(t._types(0), TupleField(t._types(1).index, valueType)))
+      })
+
     memo.requestedType.bind(ir, requestedType)
     ir match {
       case ir: IsNA =>
@@ -1463,8 +1484,30 @@ object PruneDeadFields extends Logging {
         recur(ir, 0, TArray(requestedType))
         recurMax(ir, 1)
 
-      case ir: ArrayLen =>
+      case _: ArrayLen | _: StreamLen =>
         recurMin(ir, 0)
+
+      case _: ToArray =>
+        recur(ir, 0, TStream(TIterable.elementType(requestedType)))
+
+      case _: ToStream | _: CastToArray =>
+        val childType = ir.getChild(0).asInstanceOf[IR].typ
+        recur(ir, 0, iterableWithElement(childType, TIterable.elementType(requestedType)))
+
+      case _: ArraySlice =>
+        recur(ir, 0, requestedType)
+        (1 until ir.children.size).foreach(recurMax(ir, _))
+
+      case ToDict(a) =>
+        recur(ir, 0, keyValueStream(a.typ, tcoerce[TDict](requestedType).valueType))
+
+      case GroupByKey(a) =>
+        val valueType = tcoerce[TArray](tcoerce[TDict](requestedType).valueType).elementType
+        recur(ir, 0, keyValueStream(a.typ, valueType))
+
+      case _: ConsoleLog =>
+        recurMax(ir, 0)
+        recur(ir, 1, requestedType)
 
       case _: StreamTake | _: StreamDrop =>
         recur(ir, 0, requestedType)
@@ -2214,6 +2257,19 @@ object PruneDeadFields extends Logging {
           If(cond2, cnsq2, alt2)
         else
           If(cond2, upcast(ctx, cnsq2, requestedType), upcast(ctx, alt2, requestedType))
+      case Switch(x, default, cases) =>
+        val x2 = rebuildIR(ctx, x, env, memo)
+        val default2 = rebuildIR(ctx, default, env, memo)
+        val cases2 = cases.map(rebuildIR(ctx, _, env, memo))
+
+        if (cases2.forall(_.typ == default2.typ))
+          Switch(x2, default2, cases2)
+        else
+          Switch(
+            x2,
+            upcast(ctx, default2, requestedType),
+            cases2.map(upcast(ctx, _, requestedType)),
+          )
       case Coalesce(values) =>
         val values2 = values.map(rebuildIR(ctx, _, env, memo))
         require(values2.nonEmpty)
@@ -2428,7 +2484,7 @@ object PruneDeadFields extends Logging {
           }
         case _: TDict =>
           val rd = rType.asInstanceOf[TDict]
-          ToDict(upcast(ctx, ToStream(ir), TArray(rd.elementType)))
+          ToDict(upcast(ctx, ToStream(ir), TStream(rd.elementType)))
         case _: TSet =>
           val rs = rType.asInstanceOf[TSet]
           ToSet(upcast(ctx, ToStream(ir), TSet(rs.elementType)))
