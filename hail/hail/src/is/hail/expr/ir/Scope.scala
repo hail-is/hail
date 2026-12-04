@@ -50,3 +50,31 @@ object Tracked {
     override def bind[A](e: T[A], s: Scope, bs: Seq[(Name, A)]): T[A] = e
   }
 }
+
+object Tupled {
+  import Scopes.ScopesSyntax
+
+  type T2[E1[_], E2[_], A] <: (E1[A], E2[A])
+  type L2[E1[_], E2[_]] = { type L[A] = T2[E1, E2, A] }
+
+  def apply[E1[_], E2[_], A](l: E1[A], r: E2[A]): T2[E1, E2, A] =
+    (l, r).asInstanceOf[T2[E1, E2, A]]
+
+  implicit def scopes2[E1[_]: Scopes, E2[_]: Scopes]: Scopes[L2[E1, E2]#L] =
+    new Scopes[L2[E1, E2]#L] {
+      override def empty[A](e: T2[E1, E2, A]): T2[E1, E2, A] =
+        Tupled(e._1.empty, e._2.empty)
+
+      override def create[A](e: T2[E1, E2, A], s: Scope): T2[E1, E2, A] =
+        Tupled(e._1.create(s), e._2.create(s))
+
+      override def drop[A](e: T2[E1, E2, A], s: Scope): T2[E1, E2, A] =
+        Tupled(e._1.drop(s), e._2.drop(s))
+
+      override def promote[A](e: T2[E1, E2, A], s: Scope): T2[E1, E2, A] =
+        Tupled(e._1.promote(s), e._2.promote(s))
+
+      override def bind[A](e: T2[E1, E2, A], s: Scope, bs: Seq[(Name, A)]): T2[E1, E2, A] =
+        Tupled(e._1.bind(s, bs), e._2.bind(s, bs))
+    }
+}

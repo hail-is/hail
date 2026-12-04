@@ -806,21 +806,13 @@ object Extract {
           )),
         )
 
-      // the stream is evaluated in the parent's scopes; the query's aggs are its own
-      case StreamAgg(a, name, query) =>
-        assert(!ContainsScan(query))
-        val newA =
-          this.extract(a, env, initBindings, initBuilder, seqBuilder, memo, result, r, isScan)
-        StreamAgg(newA, name, query)
-      case StreamAggScan(a, name, query) =>
-        assert(!ContainsAgg(query))
-        val newA =
-          this.extract(a, env, initBindings, initBuilder, seqBuilder, memo, result, r, isScan)
-        StreamAggScan(newA, name, query)
       case x =>
-        x.mapChildrenWithEnv(env)((n, _) => BindingState.varying(n)) { case (child: IR, newEnv) =>
-          this.extract(child, newEnv, initBindings, initBuilder, seqBuilder, memo,
-            result, r, isScan)
+        val s = if (isScan) Scope.SCAN else Scope.AGG
+        x.mapChildrenWithEnv(Tupled(env, Tracked.track(s)))((n, _) => BindingState.varying(n)) {
+          case (child: IR, (newEnv, t)) if t.contains(s) =>
+            this.extract(child, newEnv, initBindings, initBuilder, seqBuilder, memo,
+              result, r, isScan)
+          case (child, _) => child
         }
     }
   }

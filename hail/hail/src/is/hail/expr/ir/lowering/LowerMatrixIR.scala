@@ -216,15 +216,9 @@ object LowerMatrixIR extends Logging {
 
           M.eval(go(0, env, builder))
 
-        case StreamAggScan(a, name, query) =>
-          StreamAggScan(lift(a, extendEnv(env, ir, 0), builder), name, query)
-
-        case _: TableAggregate | _: MatrixAggregate =>
-          ir
-
         case _ =>
-          ir.mapChildrenWithEnv(env)((_, _) => Varying) {
-            case (c: IR, e) => lift(c, e, builder)
+          ir.mapChildrenWithEnv(Tupled(env, Tracked.track(SCAN)))((_, _) => Varying) {
+            case (c: IR, (e, t)) if t.contains(SCAN) => lift(c, e, builder)
             case (c, _) => c
           }
       }
