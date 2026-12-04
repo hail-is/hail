@@ -257,7 +257,17 @@ def table_irs():
         ir.TableRange(100, 10),
         ir.TableRepartition(table_read, 10, ir.RepartitionStrategy.COALESCE),
         ir.TableUnion([ir.TableRange(100, 10), ir.TableRange(50, 10)]),
-        ir.TableExplode(table_read, ['mset']),
+        ir.TableExplode(
+            ir.TableMapRows(
+                table_read,
+                ir.InsertFields(
+                    ir.Ref('row', table_read_row_type),
+                    [('mset', ir.CastToArray(ir.GetField(ir.Ref('row', table_read_row_type), 'mset')))],
+                    None,
+                ),
+            ),
+            ['mset'],
+        ),
         ir.TableHead(table_read, 10),
         ir.TableOrderBy(ir.TableKeyBy(table_read, []), [('m', 'A'), ('m', 'D')]),
         ir.TableDistinct(table_read),
@@ -378,8 +388,29 @@ def matrix_irs():
         ir.MatrixMapEntries(matrix_read, ir.MakeStruct([('x', ir.I64(20))])),
         ir.MatrixMapGlobals(matrix_read, ir.MakeStruct([('x', ir.I64(20))])),
         ir.MatrixCollectColsByKey(matrix_read),
-        ir.MatrixExplodeRows(matrix_read, ['row_aset']),
-        ir.MatrixExplodeCols(matrix_read, ['col_aset']),
+        ir.MatrixExplodeRows(
+            ir.MatrixMapRows(
+                matrix_read,
+                ir.InsertFields(
+                    ir.Ref('va', matrix_read.typ.row_type),
+                    [('row_aset', ir.CastToArray(ir.GetField(ir.Ref('va', matrix_read.typ.row_type), 'row_aset')))],
+                    None,
+                ),
+            ),
+            ['row_aset'],
+        ),
+        ir.MatrixExplodeCols(
+            ir.MatrixMapCols(
+                matrix_read,
+                ir.InsertFields(
+                    ir.Ref('sa', matrix_read.typ.col_type),
+                    [('col_aset', ir.CastToArray(ir.GetField(ir.Ref('sa', matrix_read.typ.col_type), 'col_aset')))],
+                    None,
+                ),
+                None,
+            ),
+            ['col_aset'],
+        ),
         ir.MatrixAnnotateRowsTable(matrix_read, table_read, '__foo'),
         ir.MatrixAnnotateColsTable(matrix_read, table_read, '__foo'),
         ir.MatrixToMatrixApply(matrix_read, {'name': 'MatrixFilterPartitions', 'parts': [0], 'keep': True}),

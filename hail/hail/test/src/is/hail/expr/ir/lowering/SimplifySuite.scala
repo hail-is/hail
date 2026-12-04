@@ -199,7 +199,7 @@ class SimplifySuite {
       ir,
       InsertFields(
         Ref(TableIR.rowName, ir.typ.rowType),
-        FastSeq("foo" -> Literal(TSet(TInt32), Set(1))),
+        FastSeq("foo" -> CastToArray(Literal(TSet(TInt32), Set(1)))),
       ),
     )
     ir = TableExplode(ir, FastSeq("foo"))

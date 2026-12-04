@@ -24,6 +24,7 @@ from hail.expr.expressions import (
 )
 from hail.expr.matrix_type import tmatrix
 from hail.expr.types import tarray, tset, types_match
+from hail.ir.utils import modify_deep_field
 from hail.table import BaseTable, Table, TableIndexKeyError
 from hail.typecheck import (
     anyfunc,
@@ -2408,7 +2409,11 @@ class MatrixTable(BaseTable):
                 if k is field_expr:
                     raise ValueError("method 'explode_rows' cannot explode a key field")
 
-        return MatrixTable(ir.MatrixExplodeRows(self._mir, root))
+        mir = self._mir
+        if isinstance(field_expr.dtype, tset):
+            mir = ir.MatrixMapRows(mir, modify_deep_field(ir.Ref('va', mir.typ.row_type), root, ir.CastToArray))
+
+        return MatrixTable(ir.MatrixExplodeRows(mir, root))
 
     @typecheck_method(field_expr=oneof(str, Expression))
     def explode_cols(self, field_expr) -> 'MatrixTable':
@@ -2474,7 +2479,11 @@ class MatrixTable(BaseTable):
                 if k is field_expr:
                     raise ValueError("method 'explode_cols' cannot explode a key field")
 
-        return MatrixTable(ir.MatrixExplodeCols(self._mir, root))
+        mir = self._mir
+        if isinstance(field_expr.dtype, tset):
+            mir = ir.MatrixMapCols(mir, modify_deep_field(ir.Ref('sa', mir.typ.col_type), root, ir.CastToArray), None)
+
+        return MatrixTable(ir.MatrixExplodeCols(mir, root))
 
     @typecheck_method(exprs=oneof(str, Expression), named_exprs=expr_any)
     def group_rows_by(self, *exprs, **named_exprs) -> 'GroupedMatrixTable':

@@ -2426,7 +2426,7 @@ case class TableExplode(child: TableIR, path: IndexedSeq[String])
 
   lazy val typ: TableType = child.typ.copy(rowType =
     childRowType.structInsert(
-      tcoerce[TContainer](childRowType.queryTyped(path)._1).elementType,
+      tcoerce[TArray](childRowType.queryTyped(path)._1).elementType,
       path,
     )
   )

@@ -523,13 +523,9 @@ object PruneDeadFields extends Logging {
 
         val preExplosionFieldType = getExplodedField(child.typ)
         val prunedPreExlosionFieldType =
-          try {
-            val t = getExplodedField(requestedType)
-            preExplosionFieldType match {
-              case _: TArray => TArray(t)
-              case ts: TSet => ts.copy(elementType = t)
-            }
-          } catch {
+          try
+            TArray(getExplodedField(requestedType))
+          catch {
             case _: AnnotationPathException => minimal(preExplosionFieldType)
           }
         val dep = requestedType.copy(rowType =
@@ -1189,13 +1185,9 @@ object PruneDeadFields extends Logging {
 
         val preExplosionFieldType = getExplodedField(child.typ)
         val prunedPreExlosionFieldType =
-          try {
-            val t = getExplodedField(requestedType)
-            preExplosionFieldType match {
-              case _: TArray => TArray(t)
-              case ts: TSet => ts.copy(elementType = t)
-            }
-          } catch {
+          try
+            TArray(getExplodedField(requestedType))
+          catch {
             case _: AnnotationPathException => minimal(preExplosionFieldType)
           }
         val dep = requestedType.copy(rowType =
@@ -1210,13 +1202,9 @@ object PruneDeadFields extends Logging {
 
         val preExplosionFieldType = getExplodedField(child.typ)
         val prunedPreExplosionFieldType =
-          try {
-            val t = getExplodedField(requestedType)
-            preExplosionFieldType match {
-              case _: TArray => TArray(t)
-              case ts: TSet => ts.copy(elementType = t)
-            }
-          } catch {
+          try
+            TArray(getExplodedField(requestedType))
+          catch {
             case _: AnnotationPathException => minimal(preExplosionFieldType)
           }
         val dep = requestedType.copy(colType =
