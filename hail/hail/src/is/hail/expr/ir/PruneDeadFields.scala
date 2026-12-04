@@ -1788,7 +1788,7 @@ object PruneDeadFields extends Logging {
 
       case TableAggregate(child, query) =>
         val states = new TableStates(child.typ)
-        recurWithEnv(query, query.typ, Binds.tableAggregate(env, states.global, states.row))
+        recurWithEnv(query, requestedType, Binds.tableAggregate(env, states.global, states.row))
         val dep = TableType(
           key = child.typ.key,
           rowType = states.row.requireFields(child.typ.key).newStructType,
@@ -1800,7 +1800,7 @@ object PruneDeadFields extends Logging {
         val states = new MatrixStates(child.typ)
         recurWithEnv(
           query,
-          query.typ,
+          requestedType,
           Binds.matrixAggregate(env, states.global, states.col, states.row, states.entry),
         )
         val dep = MatrixType(
