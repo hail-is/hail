@@ -13,7 +13,7 @@ GCP_MACHINE_FAMILY = 'n1'
 # The share of autoscaled pool instances created as n4 rather than GCP_MACHINE_FAMILY, while n4 is
 # rolled out gradually: n4's CPU and Hyperdisk quotas are too small to move the pools over at once.
 # Jobs are still sized for GCP_MACHINE_FAMILY, which never has more memory per core than n4.
-GCP_POOL_N4_FRACTION = 0.1
+GCP_POOL_N4_FRACTION = 0.2
 
 MEMORY_PER_CORE_MIB = {
     ('n1', 'standard'): 3840,
@@ -466,7 +466,8 @@ def gcp_data_disk_device_name(machine_family: str, machine_type: str) -> str:
 # If we don't specify these values explicitly, GCP scales IOPS and throughput with disk size, and
 # we get charged for exceeding the free baseline provisioned rates.
 GCP_HYPERDISK_BALANCED_FREE_IOPS = 3000
-GCP_HYPERDISK_BALANCED_FREE_THROUGHPUT_MIB_PER_SEC = 140
+# Throughput is deliberately provisioned above the 140 MiB/s free baseline; the excess is billed.
+GCP_HYPERDISK_BALANCED_FREE_THROUGHPUT_MIB_PER_SEC = 350
 
 
 def gcp_hyperdisk_performance_overrides(disk_type: str) -> Dict[str, str]:

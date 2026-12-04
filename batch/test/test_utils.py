@@ -206,7 +206,7 @@ def test_gcp_hyperdisk_performance_overrides_pin_free_baseline():
         'provisionedThroughput': str(GCP_HYPERDISK_BALANCED_FREE_THROUGHPUT_MIB_PER_SEC),
     }
     assert GCP_HYPERDISK_BALANCED_FREE_IOPS == 3000
-    assert GCP_HYPERDISK_BALANCED_FREE_THROUGHPUT_MIB_PER_SEC == 140
+    assert GCP_HYPERDISK_BALANCED_FREE_THROUGHPUT_MIB_PER_SEC == 350
 
 
 def test_gcp_hyperdisk_performance_overrides_noop_for_non_hyperdisk():
