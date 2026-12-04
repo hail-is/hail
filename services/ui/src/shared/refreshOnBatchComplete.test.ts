@@ -22,6 +22,7 @@ describe('refreshJobsAfterCompletion', () => {
       finished: batchQueryKeys.jobListBlock(7, params, 1),
       otherBatch: batchQueryKeys.jobList(8, { recursive: true, limit: 0 }),
       groupChildren: batchQueryKeys.groupChildren(7, 0),
+      groupTree: batchQueryKeys.groupTree(7),
       onePage: batchQueryKeys.jobList(7, { recursive: true, limit: 50 }),
       multiWindowPage: batchQueryKeys.jobList(7, { recursive: true, limit: 50, filter: { field: 'name', op: 'contains', value: 'x' } }),
     };
@@ -31,6 +32,7 @@ describe('refreshJobsAfterCompletion', () => {
     client.setQueryData(keys.finished, { jobs: [job(1, 'Success')], stableBelow: 2001 });
     client.setQueryData(keys.otherBatch, {});
     client.setQueryData(keys.groupChildren, { groups: [], truncated: false });
+    client.setQueryData(keys.groupTree, { groups: [], truncated: false });
     client.setQueryData(keys.onePage, { pages: [{}], pageParams: [{}] });
     client.setQueryData(keys.multiWindowPage, { pages: [{}, {}], pageParams: [{}, {}] });
 
@@ -43,6 +45,7 @@ describe('refreshJobsAfterCompletion', () => {
     expect(invalidated(keys.finished)).toBe(false);
     expect(invalidated(keys.otherBatch)).toBe(false);
     expect(invalidated(keys.groupChildren)).toBe(true);
+    expect(invalidated(keys.groupTree)).toBe(true);
     expect(invalidated(keys.onePage)).toBe(true);
     expect(invalidated(keys.multiWindowPage)).toBe(false);
   });

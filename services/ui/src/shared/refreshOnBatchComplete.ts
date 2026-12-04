@@ -31,6 +31,7 @@ export function refreshJobsAfterCompletion(queryClient: QueryClient, batchId: nu
     }),
     // Group states and counts.
     queryClient.invalidateQueries({ queryKey: batchQueryKeys.groupChildrenPrefix(batchId) }),
+    queryClient.invalidateQueries({ queryKey: batchQueryKeys.groupTree(batchId) }),
   ]).then(() => undefined);
 }
 
