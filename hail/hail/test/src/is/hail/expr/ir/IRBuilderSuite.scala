@@ -60,7 +60,7 @@ class IRBuilderSuite {
     (
       streamAggIR(StreamRange(0, 1, 10)) { elt =>
         IRBuilder.scoped { b =>
-          b.strictMemoize(I32(1), name = Name("y"), scope = Scope.EVAL)
+          b.strictMemoize(I32(1), name = Name("y"), scope = Scope.EVAL): Unit
           val x = b.memoize(elt + 0, scope = Scope.AGG)
           ApplyAggOp(Count())(x)
         }

@@ -109,10 +109,10 @@ trait HailScalaModule extends ScalaModule, HailJavaModule, ScalafmtModule, Scala
             ScalacOptions.verboseOptions
   //            + ScalacOptions.checkInit // enable to help debug accessing uninitialized fields
           case CI =>
-            Set(ScalacOptions.fatalWarnings)
+            Set(ScalacOptions.warnError)
           case Release =>
             Set(
-              ScalacOptions.fatalWarnings,
+              ScalacOptions.warnError,
               ScalacOptions.optimizerInline,
               ScalacOptions.optimizerInlineFrom("is.hail.**"),
             )
