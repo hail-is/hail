@@ -1,6 +1,8 @@
 package is.hail
 
 import is.hail.ExecStrategy.ExecStrategy
+import is.hail.HailFeatureFlags.EType.UseUnstableEncodings
+import is.hail.HailFeatureFlags.Optimize.Optimize
 import is.hail.annotations.{Region, RegionPool, RegionValueBuilder, RowSeq, SafeRow}
 import is.hail.asm4s.{
   classInfo, AsmFunction2RegionLongLong, AsmFunction3RegionLongLongLong, LongInfo,
@@ -12,10 +14,8 @@ import is.hail.collection.implicits.toRichIterable
 import is.hail.expr.ir._
 import is.hail.expr.ir.defs._
 import is.hail.expr.ir.lowering.{Compilable, LowererUnsupportedOperation}
-import is.hail.expr.ir.lowering.Optimize.Flags.Optimize
 import is.hail.io.vcf.MatrixVCFReader
 import is.hail.linalg.DenseMatrix
-import is.hail.types.encoded.EType.Flags.UseUnstableEncodings
 import is.hail.types.physical.{PBaseStruct, PCanonicalArray, PStruct, PType}
 import is.hail.types.physical.stypes.PTypeReferenceSingleCodeType
 import is.hail.types.virtual._

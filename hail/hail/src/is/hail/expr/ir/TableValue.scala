@@ -1,5 +1,6 @@
 package is.hail.expr.ir
 
+import is.hail.HailFeatureFlags
 import is.hail.annotations._
 import is.hail.asm4s._
 import is.hail.backend.ExecuteContext
@@ -9,9 +10,7 @@ import is.hail.collection.implicits.toRichIterable
 import is.hail.expr.TableAnnotationImpex
 import is.hail.expr.ir.agg.IndependentExtractedAggs
 import is.hail.expr.ir.defs._
-import is.hail.expr.ir.lowering.{
-  LowerMatrixIR, Optimize, RVDToTableStage, TableStage, TableStageToRVD,
-}
+import is.hail.expr.ir.lowering.{LowerMatrixIR, RVDToTableStage, TableStage, TableStageToRVD}
 import is.hail.io.{exportTypes, BufferSpec, ByteArrayDecoder, ByteArrayEncoder, TypedCodecSpec}
 import is.hail.rvd.{RVD, RVDContext, RVDPartitioner, RVDType}
 import is.hail.sparkextras.ContextRDD
@@ -197,7 +196,7 @@ object TableValue extends Logging {
 
   def parallelize(ctx: ExecuteContext, rowsAndGlobal: IR, nPartitions: Option[Int]): TableValue = {
     val (ptype: PStruct, res) =
-      ctx.local(flags = ctx.flags - Optimize.Flags.Optimize) { ctx =>
+      ctx.local(flags = ctx.flags - HailFeatureFlags.Optimize.Optimize) { ctx =>
         CompileAndEvaluate._apply(ctx, rowsAndGlobal) match {
           case Right((t, off)) => (t.fields(0).typ, t.loadField(off, 0))
         }
