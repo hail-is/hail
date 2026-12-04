@@ -128,19 +128,8 @@ metadata:
 rules:
  - apiGroups: [""]
    resources:
-    - nodes
-    - nodes/proxy
-    - services
-    - endpoints
     - pods
    verbs: ["get", "list", "watch"]
- - apiGroups:
-    - extensions
-   resources:
-    - ingresses
-   verbs: ["get", "list", "watch"]
- - nonResourceURLs: ["/metrics"]
-   verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -165,57 +154,6 @@ data:
     global:
       scrape_interval: 15s
     scrape_configs:
-     - job_name: "kubernetes-kubelet"
-       scheme: https
-       tls_config:
-         ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
-         insecure_skip_verify: true
-       bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
-       kubernetes_sd_configs:
-        - role: node
-       relabel_configs:
-        - action: labelmap
-          regex: __meta_kubernetes_node_label_(.+)
-        - target_label: __address__
-          replacement: kubernetes.default.svc.cluster.local:443
-        - source_labels: [__meta_kubernetes_node_name]
-          regex: (.+)
-          target_label: __metrics_path__
-          replacement: /api/v1/nodes/${1}/proxy/metrics
-     - job_name: "kubernetes-cadvisor"
-       scheme: https
-       tls_config:
-         ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
-         insecure_skip_verify: true
-       bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
-       kubernetes_sd_configs:
-        - role: node
-       relabel_configs:
-        - action: labelmap
-          regex: __meta_kubernetes_node_label_(.+)
-        - target_label: __address__
-          replacement: kubernetes.default.svc.cluster.local:443
-        - source_labels: [__meta_kubernetes_node_name]
-          regex: (.+)
-          target_label: __metrics_path__
-          replacement: /api/v1/nodes/${1}/proxy/metrics/cadvisor
-     - job_name: "kubernetes-apiservers"
-       scheme: https
-       tls_config:
-          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
-          insecure_skip_verify: true
-       bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
-       kubernetes_sd_configs:
-        - api_server: null
-          role: endpoints
-          namespaces:
-            names: []
-       relabel_configs:
-       - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_service_name, __meta_kubernetes_endpoint_port_name]
-         separator: ;
-         regex: default;kubernetes;https
-         replacement: $1
-         action: keep
      - job_name: "kubernetes-pods"
        scheme: https
        tls_config:
@@ -253,6 +191,20 @@ data:
        - source_labels: [__meta_kubernetes_pod_name]
          action: replace
          target_label: kubernetes_pod_name
+       # Envoy exports tens of thousands of series per scrape; keep only request
+       # rates, status codes, latency and rate limiting.
+       metric_relabel_configs:
+       - source_labels: [__name__]
+         regex: envoy_(cluster_upstream_rq_(xx|total|timeout|retry|time_bucket|time_sum|time_count)|http_downstream_rq_(xx|total|time_bucket|time_sum|time_count)|http_local_rate_limit_.*)
+         action: keep
+     - job_name: "prometheus"
+       static_configs:
+        - targets: ["localhost:9090"]
+{% if deploy %}
+       metrics_path: /metrics
+{% else %}
+       metrics_path: /{{ default_ns.name }}/prometheus/metrics
+{% endif %}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -304,6 +256,7 @@ spec:
           - "--web.console.libraries=/usr/share/prometheus/console_libraries"
           - "--web.console.templates=/usr/share/prometheus/consoles"
           - "--web.enable-lifecycle"
+          - "--enable-feature=memory-snapshot-on-shutdown"
 {% if deploy %}
           - "--web.external-url=https://prometheus.{{ global.domain }}/"
           - "--web.route-prefix=/"
