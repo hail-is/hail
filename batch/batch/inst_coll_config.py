@@ -262,15 +262,25 @@ class JobPrivateInstanceManagerConfig(InstanceCollectionConfig):
         return (self.name, cores_mcpu, memory_bytes, storage_gib)
 
 
+# (row count, max resource_id) of the resources table
+ResourcesFingerprint = Tuple[int, Optional[int]]
+
+
 class InstanceCollectionConfigs:
     @staticmethod
     async def create(db: Database):
-        (name_pool_config, jpim_config), resource_rates, product_versions_data = await asyncio.gather(
+        (
+            (name_pool_config, jpim_config),
+            (resource_rates, resources_fingerprint),
+            product_versions_data,
+        ) = await asyncio.gather(
             InstanceCollectionConfigs.instance_collections_from_db(db),
             InstanceCollectionConfigs.resource_rates_from_db(db),
             InstanceCollectionConfigs.product_versions_from_db(db),
         )
-        return InstanceCollectionConfigs(name_pool_config, jpim_config, resource_rates, product_versions_data)
+        return InstanceCollectionConfigs(
+            name_pool_config, jpim_config, resource_rates, resources_fingerprint, product_versions_data
+        )
 
     @staticmethod
     async def instance_collections_from_db(
@@ -295,10 +305,24 @@ LEFT JOIN pools ON inst_colls.name = pools.name;
         return name_pool_config, jpim_config
 
     @staticmethod
-    async def resource_rates_from_db(db: Database) -> Dict[str, float]:
-        return {
-            record['resource']: record['rate'] async for record in db.execute_and_fetchall('SELECT * FROM resources;')
-        }
+    async def resource_rates_from_db(db: Database) -> Tuple[Dict[str, float], ResourcesFingerprint]:
+        resource_rates: Dict[str, float] = {}
+        max_resource_id: Optional[int] = None
+        async for record in db.execute_and_fetchall('SELECT resource, rate, resource_id FROM resources;'):
+            resource_rates[record['resource']] = record['rate']
+            if max_resource_id is None or record['resource_id'] > max_resource_id:
+                max_resource_id = record['resource_id']
+        return resource_rates, (len(resource_rates), max_resource_id)
+
+    @staticmethod
+    async def resources_fingerprint_from_db(db: Database) -> ResourcesFingerprint:
+        # resources is append-only, so (count, max id) changes whenever a row is added. The count
+        # catches rows that commit out of auto-increment order, which leave the max id unchanged.
+        record = await db.select_and_fetchone(
+            'SELECT COUNT(*) AS n_resources, MAX(resource_id) AS max_resource_id FROM resources;'
+        )
+        assert record is not None
+        return (record['n_resources'], record['max_resource_id'])
 
     @staticmethod
     async def product_versions_from_db(db: Database) -> Dict[str, ProductVersionInfo]:
@@ -312,22 +336,28 @@ LEFT JOIN pools ON inst_colls.name = pools.name;
         name_pool_config: Dict[str, PoolConfig],
         jpim_config: JobPrivateInstanceManagerConfig,
         resource_rates: Dict[str, float],
+        resources_fingerprint: ResourcesFingerprint,
         product_versions_data: Dict[str, ProductVersionInfo],
     ):
         self.name_pool_config = name_pool_config
         self.jpim_config = jpim_config
         self.resource_rates = resource_rates
+        self.resources_fingerprint = resources_fingerprint
         self.product_versions = ProductVersions(product_versions_data)
 
     async def refresh(self, db: Database):
-        configs, resource_rates, product_versions_data = await asyncio.gather(
+        configs, resources_fingerprint, product_versions_data = await asyncio.gather(
             InstanceCollectionConfigs.instance_collections_from_db(db),
-            InstanceCollectionConfigs.resource_rates_from_db(db),
+            InstanceCollectionConfigs.resources_fingerprint_from_db(db),
             InstanceCollectionConfigs.product_versions_from_db(db),
         )
         self.name_pool_config, self.jpim_config = configs
-        self.resource_rates = resource_rates
         self.product_versions.update(product_versions_data)
+
+        if resources_fingerprint != self.resources_fingerprint:
+            resource_rates, loaded_fingerprint = await InstanceCollectionConfigs.resource_rates_from_db(db)
+            self.resource_rates = resource_rates
+            self.resources_fingerprint = loaded_fingerprint
 
     def select_cheapest_price_pool(self, cloud, cores_mcpu, memory_bytes, storage_bytes, preemptible):
         assert self.resource_rates is not None
