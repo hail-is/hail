@@ -12,11 +12,14 @@ import is.hail.types.virtual._
 import is.hail.types.virtual.TIterable.elementType
 import is.hail.utils._
 
+import scala.annotation.tailrec
 import scala.collection.immutable.ArraySeq
 import scala.collection.mutable
 import scala.reflect.ClassTag
 
 object PruneDeadFields extends Logging {
+
+  private val MaxAccumulatorPasses = 3
 
   class ComputeMutableState {
     val requestedType: Memo[BaseType] = Memo.empty
@@ -36,9 +39,15 @@ object PruneDeadFields extends Logging {
     def newType: Type = if (_newType == null) minimal(origType) else _newType
     def newStructType: TStruct = newType.asInstanceOf[TStruct]
     def isUndefined: Boolean = _newType == null
+    def requested: Option[Type] = Option(_newType)
 
     def union(requestedType: Type): this.type = {
       _newType = if (_newType == null) requestedType else unify(origType, _newType, requestedType)
+      this
+    }
+
+    def union(requestedType: Option[Type]): this.type = {
+      requestedType.foreach(t => union(t))
       this
     }
 
@@ -310,6 +319,12 @@ object PruneDeadFields extends Logging {
                 oldIdx += 1
               }
               TTuple(subFields.result())
+            case td: TDict =>
+              val subDicts = children.map(_.asInstanceOf[TDict])
+              TDict(
+                unifySeq(td.keyType, subDicts.map(_.keyType)),
+                unifySeq(td.valueType, subDicts.map(_.valueType)),
+              )
             case ta: TArray =>
               TArray(unifySeq(ta.elementType, children.map(TIterable.elementType)))
             case ts: TStream =>
@@ -1372,13 +1387,42 @@ object PruneDeadFields extends Logging {
       recur(ir, 0, TStream(eltState.newType))
     }
 
-    def recurStreamFold(binds: (TypeState, TypeState) => BindingEnv[TypeState]): Unit = {
-      val accState = TypeState(ir.getChild(1).asInstanceOf[IR].typ)
-      val valueState = TypeState(elementType(ir.getChild(0).asInstanceOf[IR].typ))
+    def untilStable[A](
+      full: IndexedSeq[Type],
+      seed: IndexedSeq[Option[Type]],
+    )(
+      pass: (IndexedSeq[Option[Type]], ComputeMutableState) => (IndexedSeq[Option[Type]], A)
+    ): A = {
+      @tailrec def loop(seed: IndexedSeq[Option[Type]], n: Int): A = {
+        val scratch = new ComputeMutableState
+        val (grown, result) = pass(seed, scratch)
+        if (grown == seed || n > MaxAccumulatorPasses) {
+          scratch.requestedType.m.foreach { case (k, v) => memo.requestedType.bind(k, v) }
+          result
+        } else if (n == MaxAccumulatorPasses) loop(full.map(Option(_)), n + 1)
+        else loop(grown, n + 1)
+      }
+      loop(seed, 1)
+    }
+
+    def recurStreamFold(
+      accRequested: Type
+    )(
+      binds: (TypeState, TypeState) => BindingEnv[TypeState]
+    ): Unit = {
+      val accType = ir.getChild(1).asInstanceOf[IR].typ
+      val eltType = elementType(ir.getChild(0).asInstanceOf[IR].typ)
       val body = ir.getChild(2).asInstanceOf[IR]
-      recurWithEnv(body, body.typ, binds(accState, valueState))
-      recurMax(ir, 1)
-      recur(ir, 0, TStream(valueState.newType))
+      val (accNewType, eltNewType) =
+        untilStable(FastSeq(accType), FastSeq(Option(accRequested))) { (seed, m) =>
+          val accState = TypeState(accType).union(seed.head)
+          val bodyType = accState.newType
+          val valueState = TypeState(eltType)
+          memoizeValueIR(ctx, body, bodyType, m, binds(accState, valueState))
+          (FastSeq(accState.requested), (accState.newType, valueState.newType))
+        }
+      recur(ir, 1, accNewType)
+      recur(ir, 0, TStream(eltNewType))
     }
 
     def recurZipJoinF(
@@ -1587,20 +1631,29 @@ object PruneDeadFields extends Logging {
         recurMap(requestedType)(Binds.streamFlatMap(env, name, _))
 
       case StreamFold(_, _, accumName, valueName, _) =>
-        recurStreamFold(Binds.streamFold(env, accumName, valueName, _, _))
+        recurStreamFold(requestedType)(Binds.streamFold(env, accumName, valueName, _, _))
 
       case StreamScan(_, _, accumName, valueName, _) =>
-        recurStreamFold(Binds.streamScan(env, accumName, valueName, _, _))
+        recurStreamFold(elementType(requestedType))(
+          Binds.streamScan(env, accumName, valueName, _, _)
+        )
 
       case StreamFold2(a, accum, valueName, seq, result) =>
         val accumNames = accum.map(_._1)
-        val accStates = accum.map { case (_, init) => TypeState(init.typ) }
-        val valueState = TypeState(elementType(a.typ))
-        recurWithEnv(result, requestedType, Binds.streamFold2Result(env, accumNames, accStates))
-        val seqEnv = Binds.streamFold2Seq(env, valueName, accumNames, valueState, accStates)
-        seq.foreach(s => recurWithEnv(s, s.typ, seqEnv))
-        accum.indices.foreach(i => recurMax(ir, i + 1))
-        recur(ir, 0, TStream(valueState.newType))
+        val accTypes = accum.map(_._2.typ)
+        val resultStates = accTypes.map(TypeState(_))
+        recurWithEnv(result, requestedType, Binds.streamFold2Result(env, accumNames, resultStates))
+        val (accNewTypes, eltNewType) =
+          untilStable(accTypes, resultStates.map(_.requested)) { (seed, m) =>
+            val accStates = accTypes.lazyZip(seed).map((t, s) => TypeState(t).union(s))
+            val seqTypes = accStates.map(_.newType)
+            val valueState = TypeState(elementType(a.typ))
+            val seqEnv = Binds.streamFold2Seq(env, valueName, accumNames, valueState, accStates)
+            seq.lazyZip(seqTypes).foreach((s, t) => memoizeValueIR(ctx, s, t, m, seqEnv))
+            (accStates.map(_.requested), (accStates.map(_.newType), valueState.newType))
+          }
+        accNewTypes.indices.foreach(i => recur(ir, i + 1, accNewTypes(i)))
+        recur(ir, 0, TStream(eltNewType))
 
       case StreamJoinRightDistinct(left, right, lKey, rKey, l, r, joinF, _) =>
         val lState = TypeState(elementType(left.typ))
@@ -1840,14 +1893,24 @@ object PruneDeadFields extends Logging {
 
       case TailLoop(name, params, resultType, body) =>
         val argTypes = params.map(_._2.typ)
-        val paramStates = argTypes.map(TypeState(_))
-        val recurState = TypeState(TTuple(TTuple(argTypes: _*), resultType))
-        recurWithEnv(
-          body,
-          body.typ,
-          Binds.tailLoop(env, name, params.map(_._1), paramStates, recurState),
-        )
-        paramStates.indices.foreach(i => recur(ir, i, paramStates(i).newType))
+        val paramTypes = untilStable(argTypes, argTypes.map(_ => Option.empty[Type])) { (seed, m) =>
+          val paramStates = argTypes.lazyZip(seed).map((t, s) => TypeState(t).union(s))
+          val recurState = TypeState(TTuple(TTuple(argTypes: _*), resultType))
+            .union(TTuple(TTuple(paramStates.map(_.newType): _*), resultType))
+          memoizeValueIR(
+            ctx,
+            body,
+            body.typ,
+            m,
+            Binds.tailLoop(env, name, params.map(_._1), paramStates, recurState),
+          )
+          (paramStates.map(_.requested), paramStates.map(_.newType))
+        }
+        paramTypes.indices.foreach(i => recur(ir, i, paramTypes(i)))
+
+      case Recur(name, args, _) =>
+        val paramTypes = tcoerce[TTuple](tcoerce[TTuple](env.eval(name).newType).types(0)).types
+        args.indices.foreach(i => recur(ir, i, paramTypes(i)))
 
       case CollectDistributedArray(contexts, globals, cname, gname, body, _, _, _) =>
         recur(ir, 3, TString)
@@ -2220,8 +2283,53 @@ object PruneDeadFields extends Logging {
     memo: RebuildMutableState,
   ): IR = {
     val requestedType = memo.requestedType.lookup(ir).asInstanceOf[Type]
+
+    def rebuildAsRequested(child: IR, childEnv: BindingEnv[Type]): IR =
+      upcast(
+        ctx,
+        rebuildIR(ctx, child, childEnv, memo),
+        memo.requestedType.lookup(child).asInstanceOf[Type],
+      )
+
     ir match {
       case NA(_) => NA(requestedType)
+      case StreamFold(a, zero, accumName, valueName, body) =>
+        val a2 = rebuildIR(ctx, a, env, memo)
+        val zero2 = rebuildAsRequested(zero, env)
+        val bodyEnv = Binds.streamFold(env, accumName, valueName, zero2.typ, elementType(a2.typ))
+        StreamFold(a2, zero2, accumName, valueName, rebuildAsRequested(body, bodyEnv))
+      case StreamScan(a, zero, accumName, valueName, body) =>
+        val a2 = rebuildIR(ctx, a, env, memo)
+        val zero2 = rebuildAsRequested(zero, env)
+        val bodyEnv = Binds.streamScan(env, accumName, valueName, zero2.typ, elementType(a2.typ))
+        StreamScan(a2, zero2, accumName, valueName, rebuildAsRequested(body, bodyEnv))
+      case StreamFold2(a, accum, valueName, seq, result) =>
+        val accumNames = accum.map(_._1)
+        val a2 = rebuildIR(ctx, a, env, memo)
+        val accum2 = accum.map { case (name, init) => name -> rebuildAsRequested(init, env) }
+        val accTypes = accum2.map(_._2.typ)
+        val seqEnv = Binds.streamFold2Seq(env, valueName, accumNames, elementType(a2.typ), accTypes)
+        val resultEnv = Binds.streamFold2Result(env, accumNames, accTypes)
+        StreamFold2(
+          a2,
+          accum2,
+          valueName,
+          seq.map(rebuildAsRequested(_, seqEnv)),
+          rebuildIR(ctx, result, resultEnv, memo),
+        )
+      case TailLoop(name, params, resultType, body) =>
+        val params2 = params.map { case (param, init) => param -> rebuildAsRequested(init, env) }
+        val argTypes = params2.map(_._2.typ)
+        val bodyEnv = Binds.tailLoop(
+          env,
+          name,
+          params.map(_._1),
+          argTypes,
+          TTuple(TTuple(argTypes: _*), resultType),
+        )
+        TailLoop(name, params2, resultType, rebuildIR(ctx, body, bodyEnv, memo))
+      case Recur(name, args, typ) =>
+        Recur(name, args.map(rebuildAsRequested(_, env)), typ)
       case CastRename(v, _typ) =>
         val v2 = rebuildIR(ctx, v, env, memo)
 
@@ -2475,7 +2583,7 @@ object PruneDeadFields extends Logging {
           }
         case _: TDict =>
           val rd = rType.asInstanceOf[TDict]
-          ToDict(upcast(ctx, ToStream(ir), TArray(rd.elementType)))
+          ToDict(upcast(ctx, ToStream(ir), TStream(rd.elementType)))
         case _: TSet =>
           val rs = rType.asInstanceOf[TSet]
           ToSet(upcast(ctx, ToStream(ir), TSet(rs.elementType)))
