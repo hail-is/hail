@@ -5,8 +5,8 @@ import pytest
 from batch.cloud.azure.resource_utils import MACHINE_TYPE_TO_PARTS as MACHINE_TYPE_TO_PARTS_AZURE
 from batch.cloud.gcp.instance_config import GCPSlimInstanceConfig, region_from_location
 from batch.cloud.gcp.resource_utils import (
-    GCP_HYPERDISK_BALANCED_FREE_IOPS,
-    GCP_HYPERDISK_BALANCED_FREE_THROUGHPUT_MIB_PER_SEC,
+    GCP_HYPERDISK_BALANCED_IOPS,
+    GCP_HYPERDISK_BALANCED_THROUGHPUT_MIB_PER_SEC,
     GCP_POOL_N4_FRACTION,
     gcp_boot_disk_type,
     gcp_data_disk_device_name,
@@ -199,14 +199,14 @@ def test_gcp_disk_type_helpers():
     assert gcp_data_disk_device_name('n1', 'n1-standard-16') == 'sdb'
 
 
-def test_gcp_hyperdisk_performance_overrides_pin_free_baseline():
+def test_gcp_hyperdisk_performance_overrides_pin_provisioned_values():
     overrides = gcp_hyperdisk_performance_overrides('hyperdisk-balanced')
     assert overrides == {
-        'provisionedIops': str(GCP_HYPERDISK_BALANCED_FREE_IOPS),
-        'provisionedThroughput': str(GCP_HYPERDISK_BALANCED_FREE_THROUGHPUT_MIB_PER_SEC),
+        'provisionedIops': str(GCP_HYPERDISK_BALANCED_IOPS),
+        'provisionedThroughput': str(GCP_HYPERDISK_BALANCED_THROUGHPUT_MIB_PER_SEC),
     }
-    assert GCP_HYPERDISK_BALANCED_FREE_IOPS == 3000
-    assert GCP_HYPERDISK_BALANCED_FREE_THROUGHPUT_MIB_PER_SEC == 140
+    assert GCP_HYPERDISK_BALANCED_IOPS == 3000
+    assert GCP_HYPERDISK_BALANCED_THROUGHPUT_MIB_PER_SEC == 350
 
 
 def test_gcp_hyperdisk_performance_overrides_noop_for_non_hyperdisk():
@@ -264,8 +264,8 @@ class _RecordingComputeClient:
         (
             'hyperdisk-balanced',
             {
-                'provisionedIops': str(GCP_HYPERDISK_BALANCED_FREE_IOPS),
-                'provisionedThroughput': str(GCP_HYPERDISK_BALANCED_FREE_THROUGHPUT_MIB_PER_SEC),
+                'provisionedIops': str(GCP_HYPERDISK_BALANCED_IOPS),
+                'provisionedThroughput': str(GCP_HYPERDISK_BALANCED_THROUGHPUT_MIB_PER_SEC),
             },
         ),
     ],

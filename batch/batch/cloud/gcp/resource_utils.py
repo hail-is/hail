@@ -13,7 +13,7 @@ GCP_MACHINE_FAMILY = 'n1'
 # The share of autoscaled pool instances created as n4 rather than GCP_MACHINE_FAMILY, while n4 is
 # rolled out gradually: n4's CPU and Hyperdisk quotas are too small to move the pools over at once.
 # Jobs are still sized for GCP_MACHINE_FAMILY, which never has more memory per core than n4.
-GCP_POOL_N4_FRACTION = 0.1
+GCP_POOL_N4_FRACTION = 0.2
 
 MEMORY_PER_CORE_MIB = {
     ('n1', 'standard'): 3840,
@@ -458,27 +458,32 @@ def gcp_data_disk_device_name(machine_family: str, machine_type: str) -> str:
     return 'sdb'
 
 
-# The first 3,000 provisioned IOPS and 140 MiB/s of provisioned throughput on a Hyperdisk Balanced
-# volume are free; GCE bills a monthly rate for anything provisioned above these baselines.
+# Provisioned IOPS and throughput for Hyperdisk Balanced volumes. GCE bills a monthly rate for
+# anything provisioned above the free baselines (see gcp_hyperdisk_performance_overrides).
 # https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-balanced (see "Hyperdisk
 # Balanced pricing" / "baseline performance").
 #
-# If we don't specify these values explicitly, GCP scales IOPS and throughput with disk size, and
-# we get charged for exceeding the free baseline provisioned rates.
-GCP_HYPERDISK_BALANCED_FREE_IOPS = 3000
-GCP_HYPERDISK_BALANCED_FREE_THROUGHPUT_MIB_PER_SEC = 140
+# If we don't specify these values explicitly, GCP scales IOPS and throughput with disk size.
+GCP_HYPERDISK_BALANCED_IOPS = 3000
+GCP_HYPERDISK_BALANCED_THROUGHPUT_MIB_PER_SEC = 350
 
 
 def gcp_hyperdisk_performance_overrides(disk_type: str) -> Dict[str, str]:
     """Extra disk fields (in an instance's `disks[].initializeParams`, or in the body of a
-    standalone disk insert) to pin a Hyperdisk-family disk at GCP's free
-    provisioned-IOPS/throughput baseline, to avoid an unintended billing surcharge (see
-    GCP_HYPERDISK_BALANCED_FREE_IOPS above). Returns {} for non-Hyperdisk disk types, since
-    provisionedIops/provisionedThroughput are rejected by the API for e.g. pd-ssd."""
+    standalone disk insert) to pin a Hyperdisk-family disk's provisioned IOPS and throughput, so
+    GCP does not scale them with disk size.
+
+    The first 3,000 provisioned IOPS and 140 MiB/s of provisioned throughput on a Hyperdisk
+    Balanced volume are free; anything above these baselines is billed. IOPS is pinned at the
+    free baseline (GCP_HYPERDISK_BALANCED_IOPS). Throughput is deliberately pinned above it
+    (GCP_HYPERDISK_BALANCED_THROUGHPUT_MIB_PER_SEC), and the excess is billed.
+
+    Returns {} for non-Hyperdisk disk types, since provisionedIops/provisionedThroughput are
+    rejected by the API for e.g. pd-ssd."""
     if disk_type == 'hyperdisk-balanced':
         return {
-            'provisionedIops': str(GCP_HYPERDISK_BALANCED_FREE_IOPS),
-            'provisionedThroughput': str(GCP_HYPERDISK_BALANCED_FREE_THROUGHPUT_MIB_PER_SEC),
+            'provisionedIops': str(GCP_HYPERDISK_BALANCED_IOPS),
+            'provisionedThroughput': str(GCP_HYPERDISK_BALANCED_THROUGHPUT_MIB_PER_SEC),
         }
     return {}
 
