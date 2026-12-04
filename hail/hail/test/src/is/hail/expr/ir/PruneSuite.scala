@@ -1026,7 +1026,7 @@ class PruneSuite {
         makestruct("a" -> elt.get("a"), "b" -> acc.get("b"), "c" -> acc.get("c"))
       } { case Seq(acc) => acc.get("c") },
       TInt32,
-      ArraySeq(TStream(justA), ref.typ, null, null),
+      ArraySeq(TStream(empty), TStruct("c" -> TInt32), null, null),
       refEnv,
     )
 
@@ -1940,28 +1940,107 @@ class PruneSuite {
     )
   }
 
-  @Test def testStreamFold2(implicit ctx: ExecuteContext): Unit = {
+  def testRebuildAccumulators(): IndexedSeq[(IR, Type, IndexedSeq[Type])] = {
     val eltType = TStruct("a" -> TInt32, "b" -> TInt32)
-    val accum1Type = TStruct("c" -> TInt32, "d" -> TInt32)
-
-    val ir0 = fold2IR(NA(TStream(eltType)), NA(accum1Type)) {
-      case (elt, Seq(acc)) =>
-        MakeStruct(FastSeq("c" -> GetField(elt, "a"), "d" -> GetField(acc, "c")))
-    } { case Seq(acc) => acc }
-
-    def checker(rebuilt: IR): Boolean = {
-      val r = rebuilt.asInstanceOf[StreamFold2]
-      r.accum(0)._2.typ == r.typ
-      // FIXME: This test was intended to be as below, but a typo prevented it
-      // from working as intended. The intended test currently fails.
-      // Fix the implementation and restore the test.
-//      r.typ == TStruct("c" -> TInt32) &&
-//      r.a.typ == TStream(TStruct("a" -> TInt32)) &&
-//      r.accum(0)._2.typ == r.typ
-    }
-
-    checkRebuild(ir0, TStruct("c" -> TInt32))(checker)
+    val accType = TStruct("c" -> TInt32, "d" -> TInt32)
+    val justC = TStruct("c" -> TInt32)
+    val justD = TStruct("d" -> TInt32)
+    val dictType = TDict(TInt32, eltType)
+    val dictJustA = TDict(TInt32, justA)
+    val chainType = TStruct("a" -> TInt32, "b" -> TInt32, "c" -> TInt32, "d" -> TInt32, "e" -> TInt32)
+    def stream: IR = NA(TStream(eltType))
+    def body(acc: IR, elt: IR): IR = makestruct("c" -> elt.get("a"), "d" -> acc.get("c"))
+    def fold2: IR =
+      fold2IR(stream, NA(accType)) { case (elt, Seq(acc)) => body(acc, elt) } {
+        case Seq(acc) => acc
+      }
+    def loop(next: IR => IR): IR =
+      tailLoop(TInt32, makestruct("a" -> I32(0), "b" -> I32(0))) { case (recur, Seq(x)) =>
+        x.get("a").if_(x.get("a") > I32(10))(recur(FastSeq(next(x))))
+      }
+    FastSeq(
+      (
+        foldIR(stream, NA(accType))((acc, elt) => body(acc, elt)),
+        justC,
+        FastSeq(TStream(justA), justC, justC),
+      ),
+      (
+        foldIR(stream, NA(accType))((acc, elt) => body(acc, elt)),
+        justD,
+        FastSeq(TStream(justA), accType, accType),
+      ),
+      (
+        streamScanIR(stream, NA(accType))((acc, elt) => body(acc, elt)),
+        TStream(justC),
+        FastSeq(TStream(justA), justC, justC),
+      ),
+      (fold2, justC, FastSeq(TStream(justA), justC, justC, justC)),
+      (fold2, justD, FastSeq(TStream(justA), accType, accType, accType)),
+      (
+        loop(x => makestruct("a" -> (x.get("a") + I32(1)), "b" -> I32(0))),
+        TInt32,
+        FastSeq(justA, null),
+      ),
+      (
+        loop(x => makestruct("a" -> x.get("b"), "b" -> I32(0))),
+        TInt32,
+        FastSeq(aAndB, null),
+      ),
+      (
+        foldIR(stream, Literal(dictType, Map(1 -> Row(1, 2))))((acc, _) => acc),
+        dictJustA,
+        FastSeq(TStream(empty), dictJustA, dictJustA),
+      ),
+      (
+        tailLoop(TInt32, maketuple(I32(0), I32(1)))((_, xs) => xs.head.get(0)),
+        TInt32,
+        FastSeq(TTuple(FastSeq(TupleField(0, TInt32))), null),
+      ),
+      (
+        foldIR(stream, NA(chainType)) { (acc, elt) =>
+          makestruct(
+            "a" -> elt.get("a"),
+            "b" -> elt.get("b"),
+            "c" -> acc.get("b"),
+            "d" -> acc.get("c"),
+            "e" -> I32(0),
+          )
+        },
+        TStruct("d" -> TInt32),
+        FastSeq(
+          TStream(justB),
+          TStruct("b" -> TInt32, "c" -> TInt32, "d" -> TInt32),
+          TStruct("b" -> TInt32, "c" -> TInt32, "d" -> TInt32),
+        ),
+      ),
+      (
+        foldIR(stream, NA(chainType)) { (acc, elt) =>
+          makestruct(
+            "a" -> elt.get("a"),
+            "b" -> acc.get("a"),
+            "c" -> acc.get("b"),
+            "d" -> acc.get("c"),
+            "e" -> I32(0),
+          )
+        },
+        TStruct("d" -> TInt32),
+        FastSeq(TStream(justA), chainType, chainType),
+      ),
+    )
   }
+
+  @ParameterizedTest
+  def testRebuildAccumulators(
+    ir: IR,
+    requestedType: Type,
+    expectedChildTypes: IndexedSeq[Type],
+  )(implicit ctx: ExecuteContext
+  ): Unit =
+    checkRebuild(ir, requestedType) { rebuilt =>
+      expectedChildTypes.zip(rebuilt.children).forall { case (t, c) =>
+        t == null || c.asInstanceOf[IR].typ == t
+      }
+    }
 
   @Test def testCastToArrayDoesNotNarrowSet(implicit ctx: ExecuteContext): Unit = {
     val setType = TSet(TStruct("a" -> TInt32, "b" -> TString))
