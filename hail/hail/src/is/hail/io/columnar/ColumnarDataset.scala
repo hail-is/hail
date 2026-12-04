@@ -20,8 +20,8 @@ import scala.jdk.CollectionConverters._
 import org.apache.arrow.vector.types.pojo.{ArrowType, Field, FieldType, Schema}
 import org.apache.spark.sql.Row
 
-/** Rules for the partitions table (spec section 4.1). */
-object ColumnarPartitionsTable {
+/** Rules for the file tables (spec section 4.1). */
+object ColumnarFileTables {
 
   /** `f` without field IDs, at any depth. */
   private def withoutFieldIds(f: Field): Field = {
@@ -38,47 +38,24 @@ object ColumnarPartitionsTable {
   private def isUtf8(f: Field): Boolean =
     f.getType == ArrowType.Utf8.INSTANCE && f.getChildren.isEmpty
 
-  /** Fails unless `partitions` has exactly the fields of the partitions table of a table, or of a
-    * matrix table if `matrix`, whose row schema is `rows` and whose key is `key`, with their types.
-    * The bounds must have exactly the Arrow types of the key fields, apart from field IDs.
+  private def isInt(bits: Int)(f: Field): Boolean =
+    !f.isNullable && f.getType == new ArrowType.Int(bits, true)
+
+  /** Whether `f` is a non-null `{path, container}` file reference. */
+  private def isFileRef(f: Field): Boolean =
+    !f.isNullable && f.getType == ArrowType.Struct.INSTANCE &&
+      f.getChildren.asScala.map(_.getName) == Seq("path", "container") &&
+      f.getChildren.asScala.forall(isUtf8)
+
+  /** Fails unless `table`, the file table of `what`, has exactly the fields `expected`, each with a
+    * type its check accepts.
     */
-  def checkSchema(
-    partitions: Schema,
-    rows: Schema,
-    key: IndexedSeq[String],
-    matrix: Boolean = false,
-  ): Unit = {
-    def reject(msg: String): Nothing = fatal(s"columnar reader: partitions table: $msg")
-
-    val keyFields = key.map(k => withoutFieldIds(rows.findField(k)))
-    def isBound(f: Field): Boolean =
-      f.isNullable && f.getType == ArrowType.Struct.INSTANCE &&
-        f.getChildren.asScala.map(withoutFieldIds) == keyFields
-    def isFileRef(f: Field): Boolean =
-      f.getType == ArrowType.Struct.INSTANCE &&
-        f.getChildren.asScala.map(_.getName) == Seq("path", "container") &&
-        f.getChildren.asScala.forall(isUtf8)
-
-    val expected: Seq[(String, Field => Boolean)] =
-      Seq[(String, Field => Boolean)](
-        "partition_index" -> (f => !f.isNullable && f.getType == new ArrowType.Int(32, true)),
-        "row_count" -> (f => !f.isNullable && f.getType == new ArrowType.Int(64, true)),
-        "row_file" -> (f => !f.isNullable && isFileRef(f)),
-      ) ++ (if (key.nonEmpty) Seq("start" -> isBound _, "end" -> isBound _) else Seq()) ++
-        (if (matrix)
-           Seq[(String, Field => Boolean)](
-             "entry_files" -> (f =>
-               !f.isNullable && f.getType == ArrowType.List.INSTANCE &&
-                 f.getChildren.size == 1 && isFileRef(f.getChildren.get(0))
-             )
-           )
-         else Seq())
-
-    val kind = (if (key.isEmpty) "an unkeyed " else "a keyed ") +
-      (if (matrix) "matrix table" else "table")
-    val fields = partitions.getFields.asScala.map(f => f.getName -> f).toMap
-    partitions.getFields.asScala.map(_.getName).find(n => !expected.exists(_._1 == n)).foreach {
-      n => reject(s"unexpected field '$n' for $kind")
+  private def check(table: Schema, what: String, expected: Seq[(String, Field => Boolean)])
+    : Unit = {
+    def reject(msg: String): Nothing = fatal(s"columnar reader: $what file table: $msg")
+    val fields = table.getFields.asScala.map(f => f.getName -> f).toMap
+    table.getFields.asScala.map(_.getName).find(n => !expected.exists(_._1 == n)).foreach { n =>
+      reject(s"unexpected field '$n'")
     }
     expected.foreach { case (name, ok) =>
       fields.get(name) match {
@@ -88,11 +65,60 @@ object ColumnarPartitionsTable {
       }
     }
   }
+
+  /** Fails unless `table` has exactly the fields of the rows file table of a table or matrix table
+    * whose row schema is `rows` and whose key is `key`, with their types (spec section 4.1.1). The
+    * bounds must have exactly the Arrow types of the key fields, apart from field IDs.
+    */
+  def checkRows(table: Schema, rows: Schema, key: IndexedSeq[String]): Unit = {
+    val keyFields = key.map(k => withoutFieldIds(rows.findField(k)))
+    def isBound(f: Field): Boolean =
+      f.isNullable && f.getType == ArrowType.Struct.INSTANCE &&
+        f.getChildren.asScala.map(withoutFieldIds) == keyFields
+    check(
+      table,
+      if (key.isEmpty) "unkeyed rows" else "keyed rows",
+      Seq[(String, Field => Boolean)](
+        "partition_index" -> isInt(32),
+        "row_count" -> isInt(64),
+        "file" -> isFileRef,
+      ) ++ (if (key.nonEmpty) Seq("start" -> isBound _, "end" -> isBound _) else Seq()),
+    )
+  }
+
+  /** Fails unless `table` has exactly the fields of a columns file table, with their types (spec
+    * section 4.1.2).
+    */
+  def checkCols(table: Schema): Unit =
+    check(
+      table,
+      "columns",
+      Seq[(String, Field => Boolean)](
+        "block_index" -> isInt(32),
+        "col_start" -> isInt(32),
+        "col_count" -> isInt(32),
+        "file" -> isFileRef,
+      ),
+    )
+
+  /** Fails unless `table` has exactly the fields of an entries file table, with their types (spec
+    * section 4.1.3).
+    */
+  def checkEntries(table: Schema): Unit =
+    check(
+      table,
+      "entries",
+      Seq[(String, Field => Boolean)](
+        "partition_index" -> isInt(32),
+        "block_index" -> isInt(32),
+        "file" -> isFileRef,
+      ),
+    )
 }
 
-/** A row partition, as listed in the partitions table. `start` and `end` are missing for an unkeyed
+/** A row partition, as listed in the rows file table. `start` and `end` are missing for an unkeyed
   * table or an empty partition. `entryFiles` holds a matrix table's entry files, one per column
-  * block, and is empty for a table.
+  * block, from the entries file table. It is empty for a table, and when the entries aren't read.
   */
 private case class ColumnarPartition(
   rowFile: String,
@@ -105,6 +131,11 @@ private case class ColumnarPartition(
   /** The keys of a keyed table's non-empty row partition. */
   def bounds: Interval = Interval(start, end, includesStart = true, includesEnd = true)
 }
+
+/** A column block, as listed in the columns file table: the columns with indices in `[colStart,
+  * colStart + colCount)`, whose column file is `file`.
+  */
+private case class ColumnarColumnBlock(colStart: Int, colCount: Int, file: String)
 
 /** A row partition to read, and in a key-range read, the parts of the key intervals within its
   * bounds: sorted, disjoint and never empty.
@@ -122,9 +153,9 @@ private case class ColumnarPartitioning(
   reads: IndexedSeq[IndexedSeq[ColumnarPartitionRead]],
 )
 
-/** What the table and matrix table readers read alike, from the columnar dataset at `path` whose
-  * manifest is `manifest`: the partitions table, the row files and the globals file. Row files are
-  * read with the Row ID as the UID `rowUIDField`.
+/** What the table and matrix table readers read from the columnar dataset at `path` whose manifest
+  * is `manifest`: the file tables, the row files and the globals file. Row files are read with the
+  * Row ID as the UID `rowUIDField`.
   */
 private class ColumnarDataset(
   val path: String,
@@ -183,51 +214,105 @@ private class ColumnarDataset(
   def globalsRequiredness(requestedType: TStruct): PType =
     ColumnarReadPlan.subset(globalsPType, requestedType)
 
-  /** The row partitions that have rows, from the partitions table, which is read on the driver. Its
-    * schema isn't in the manifest, so it is taken from the file's footer.
+  /** The rows of the file table at `relPath`, with their type. A file table is read on the driver.
+    * Its schema isn't in the manifest, so it is taken from the file's footer, and `check` is given
+    * it to validate.
     */
-  def nonEmptyPartitions(ctx: ExecuteContext): IndexedSeq[ColumnarPartition] = {
-    val file = manifest.partitionsFile
-    val schema = ColumnarFileSource.readArrowSchema(ctx.fs, absolute(file))
-    val matrix = manifest.matrix.isDefined
-    ColumnarPartitionsTable.checkSchema(schema, manifest.rowsSchema, manifest.key, matrix)
+  private def readFileTable(ctx: ExecuteContext, relPath: String)(check: Schema => Unit)
+    : (TStruct, IndexedSeq[Row]) = {
+    val schema = ColumnarFileSource.readArrowSchema(ctx.fs, absolute(relPath))
+    check(schema)
     val pt = ArrowSchemaConversion.fromArrowSchema(schema, references)
     val t = pt.virtualType
     val rows = CompileAndEvaluate[IndexedSeq[Row]](
       ctx,
-      readWholeFile(file, wholeFileReader(schema, pt), t),
+      readWholeFile(relPath, wholeFileReader(schema, pt), t),
     )
+    (t, rows)
+  }
+
+  /** The path of the `{path, container}` file reference `ref`, which is `what`. */
+  private def fileRef(ref: Row, what: String): String = ref match {
+    case Row(path: String, RelationalColumnarWriter.Container) => path
+    case Row(_: String, container: String) =>
+      fatal(s"columnar reader: $what has unsupported container '$container'")
+    case _ => fatal(s"columnar reader: $what is missing")
+  }
+
+  /** The entry file of each row partition of a matrix table with `partitionCount` row partitions,
+    * from the entries file table. This reader supports one column block, so the table must have one
+    * row per row partition, in order (spec section 4.1.3).
+    */
+  private def entryFiles(ctx: ExecuteContext, matrix: ColumnarMatrixComponents, partitionCount: Int)
+    : IndexedSeq[String] = {
+    val (t, rows) = readFileTable(ctx, matrix.entriesFileTable)(ColumnarFileTables.checkEntries)
+    if (rows.length != partitionCount)
+      fatal(s"columnar reader: the entries file table has ${rows.length} rows, but the matrix " +
+        s"table has $partitionCount row partitions and 1 column block")
+    rows.zipWithIndex.map { case (r, i) =>
+      def field[T](name: String): T = r.getAs[T](t.fieldIdx(name))
+      if (field[Int]("partition_index") != i || field[Int]("block_index") != 0)
+        fatal(s"columnar reader: entries file table row $i has partition_index " +
+          s"${field[Int]("partition_index")} and block_index ${field[Int]("block_index")}, " +
+          s"expected $i and 0")
+      fileRef(field[Row]("file"), s"the entry file of partition $i")
+    }
+  }
+
+  /** The row partitions that have rows, from the rows file table, with their entry files from the
+    * entries file table if `withEntryFiles`. The entries file table isn't read otherwise.
+    */
+  def nonEmptyPartitions(ctx: ExecuteContext, withEntryFiles: Boolean)
+    : IndexedSeq[ColumnarPartition] = {
+    val (t, rows) = readFileTable(ctx, manifest.rowsFileTable)(
+      ColumnarFileTables.checkRows(_, manifest.rowsSchema, manifest.key)
+    )
+    val entryFiles =
+      manifest.matrix.filter(_ => withEntryFiles).map(this.entryFiles(ctx, _, rows.length))
     val keyed = manifest.key.nonEmpty
     val parts = rows.zipWithIndex.map { case (r, i) =>
       def field[T](name: String): T = r.getAs[T](t.fieldIdx(name))
       if (field[Int]("partition_index") != i)
-        fatal(s"columnar reader: partitions table row $i has partition_index " +
+        fatal(s"columnar reader: rows file table row $i has partition_index " +
           s"${field[Int]("partition_index")}")
-      def fileRef(r: Row, what: String): String = r match {
-        case Row(path: String, RelationalColumnarWriter.Container) => path
-        case Row(_: String, container: String) =>
-          fatal(s"columnar reader: $what of partition $i has unsupported container '$container'")
-        case _ => fatal(s"columnar reader: $what of partition $i is missing")
-      }
-      val entryFiles =
-        if (!matrix) FastSeq()
-        else {
-          val files = field[IndexedSeq[Row]]("entry_files")
-          // A 0.1 matrix table has one column block (see ColumnarManifest).
-          if (files.length != 1)
-            fatal(s"columnar reader: partition $i has ${files.length} entry files, but the " +
-              "matrix table has 1 column block")
-          files.map(fileRef(_, "an entry file"))
-        }
       ColumnarPartition(
-        fileRef(field[Row]("row_file"), "the row file"),
+        fileRef(field[Row]("file"), s"the row file of partition $i"),
         field[Long]("row_count"),
         if (keyed) field[Row]("start") else null,
         if (keyed) field[Row]("end") else null,
-        entryFiles,
+        entryFiles.map(_(i)).toIndexedSeq,
       )
     }
     parts.filter(_.rowCount > 0)
+  }
+
+  /** The column block of a matrix table, from the columns file table. Fails unless the table lists
+    * column blocks in order, each starting where the one before it ends (spec section 4.1.2), and
+    * unless it has exactly one: a `0.1` writer writes one column block, and this reader supports no
+    * more.
+    */
+  def columnBlock(ctx: ExecuteContext, matrix: ColumnarMatrixComponents): ColumnarColumnBlock = {
+    val (t, rows) = readFileTable(ctx, matrix.colsFileTable)(ColumnarFileTables.checkCols)
+    val blocks = rows.zipWithIndex.map { case (r, i) =>
+      def field[T](name: String): T = r.getAs[T](t.fieldIdx(name))
+      if (field[Int]("block_index") != i)
+        fatal(s"columnar reader: columns file table row $i has block_index " +
+          s"${field[Int]("block_index")}")
+      ColumnarColumnBlock(
+        field[Int]("col_start"),
+        field[Int]("col_count"),
+        fileRef(field[Row]("file"), s"the column file of column block $i"),
+      )
+    }
+    val colsBefore = blocks.scanLeft(0L)(_ + _.colCount)
+    blocks.zipWithIndex.foreach { case (b, i) =>
+      if (b.colStart != colsBefore(i) || b.colCount < 0)
+        fatal(s"columnar reader: column block $i has col_start ${b.colStart} and col_count " +
+          s"${b.colCount}, but the column blocks before it hold ${colsBefore(i)} columns")
+    }
+    if (blocks.length != 1)
+      fatal(s"columnar reader: this reader supports only one column block, found ${blocks.length}")
+    blocks.head
   }
 
   def keyType: TStruct = rowType.typeAfterSelectNames(manifest.key)
@@ -238,9 +323,12 @@ private class ColumnarDataset(
     *     narrowed to them;
     *   - otherwise each interval is a partition, of its rows from every row partition it overlaps.
     */
-  def partitioning(ctx: ExecuteContext, intervals: Option[ColumnarReadIntervals])
-    : ColumnarPartitioning = {
-    val parts = nonEmptyPartitions(ctx)
+  def partitioning(
+    ctx: ExecuteContext,
+    intervals: Option[ColumnarReadIntervals],
+    withEntryFiles: Boolean,
+  ): ColumnarPartitioning = {
+    val parts = nonEmptyPartitions(ctx, withEntryFiles)
     if (intervals.isDefined && manifest.key.isEmpty)
       fatal(s"columnar reader '$path': a key-range read of an unkeyed table")
     intervals match {
@@ -304,7 +392,8 @@ private class ColumnarDataset(
         )
     }
 
-  /** The stage that reads rows of type `rowType` with key-range read `intervals`, if any.
+  /** The stage that reads rows of type `rowType` with key-range read `intervals`, if any. The row
+    * partition reads have their entry files only if `withEntryFiles`.
     *
     * Each row partition read has a context of type `contextType`, given by `context`, from which
     * `read` reads rows of a given type, which includes the key in a key-range read. In a key-range
@@ -319,10 +408,11 @@ private class ColumnarDataset(
     contextType: TStruct,
     context: ColumnarPartitionRead => Row,
     keyIntervals: Atom => IR,
+    withEntryFiles: Boolean = false,
   )(
     read: (Atom, TStruct) => IR
   ): TableStage = {
-    val ColumnarPartitioning(partitioner, reads) = partitioning(ctx, intervals)
+    val ColumnarPartitioning(partitioner, reads) = partitioning(ctx, intervals, withEntryFiles)
     TableStage(
       globals,
       partitioner,

@@ -20,7 +20,6 @@ MANIFEST_FIELDS = {
     'kind',
     'rows',
     'globals',
-    'partitions',
     'internal_fields',
     'reference_genomes',
 }
@@ -34,6 +33,33 @@ def read_manifest(path: str) -> dict:
 def read_parquet_file(path: str) -> pq.ParquetFile:
     with hfs.open(path, 'rb') as f:
         return pq.ParquetFile(io.BytesIO(f.read()))
+
+
+# The type of a file reference in a file table (spec section 4.1).
+FILE_REF = pa.struct([pa.field('path', pa.string(), False), pa.field('container', pa.string(), False)])
+
+# A file name's UUID.
+UUID = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
+
+
+def file_table_path(path: str, component: str) -> str:
+    """The path of the file table of ``component``, which is ``'rows'``, ``'cols'`` or ``'entries'``."""
+    return f'{path}/{read_manifest(path)[component]["files"]["path"]}'
+
+
+def file_table(path: str, component: str) -> pq.ParquetFile:
+    """The file table of ``component``, which is ``'rows'``, ``'cols'`` or ``'entries'``."""
+    return read_parquet_file(file_table_path(path, component))
+
+
+def globals_file(path: str) -> pq.ParquetFile:
+    return read_parquet_file(f'{path}/{read_manifest(path)["globals"]["file"]["path"]}')
+
+
+def column_file(path: str) -> pq.ParquetFile:
+    """The column file of a matrix table's one column block."""
+    (block,) = file_table(path, 'cols').read().to_pylist()
+    return read_parquet_file(f'{path}/{block["file"]["path"]}')
 
 
 def to_python(value):
@@ -233,26 +259,47 @@ def custom_reference_genome() -> hl.ReferenceGenome:
     )
 
 
-def without_schemas(manifest: dict) -> dict:
-    return {k: {**v, 'schema': None} if isinstance(v, dict) and 'schema' in v else v for k, v in manifest.items()}
+def without_schemas_and_paths(manifest: dict) -> dict:
+    """``manifest`` without its schemas, and without the paths of the files it references, whose names
+    hold UUIDs."""
+
+    def strip(component):
+        if not isinstance(component, dict):
+            return component
+        stripped = {**component, 'schema': None} if 'schema' in component else dict(component)
+        for ref in ('file', 'files'):
+            if stripped.get(ref) is not None:
+                stripped[ref] = {**stripped[ref], 'path': None}
+        return stripped
+
+    return {k: strip(v) for k, v in manifest.items()}
+
+
+def data_file_paths(path: str) -> list:
+    """For each row partition, the path of its row file, from the rows file table, and the paths of its
+    entry files, one per column block, from the entries file table. A table has no entry files."""
+    entry_files = {}
+    if 'entries' in read_manifest(path):
+        for e in file_table(path, 'entries').read().to_pylist():
+            entry_files.setdefault(e['partition_index'], []).append(f'{path}/{e["file"]["path"]}')
+    return [
+        (f'{path}/{p["file"]["path"]}', entry_files.get(p['partition_index'], []))
+        for p in file_table(path, 'rows').read().to_pylist()
+    ]
 
 
 def data_files(path: str) -> list:
-    """Each row partition's row in the partitions table, with its row file and, for a matrix table, its
+    """Each row partition's row in the rows file table, with its row file and, for a matrix table, its
     entry files."""
-    partitions = read_parquet_file(f'{path}/partitions.parquet').read().to_pylist()
+    partitions = file_table(path, 'rows').read().to_pylist()
     return [
-        (
-            p,
-            read_parquet_file(f'{path}/{p["row_file"]["path"]}'),
-            [read_parquet_file(f'{path}/{f["path"]}') for f in p.get('entry_files', [])],
-        )
-        for p in partitions
+        (p, read_parquet_file(row_file), [read_parquet_file(f) for f in entry_files])
+        for p, (row_file, entry_files) in zip(partitions, data_file_paths(path))
     ]
 
 
 def row_files(path: str) -> list:
-    """Each row partition's row in the partitions table, with its row file."""
+    """Each row partition's row in the rows file table, with its row file."""
     return [(p, row_file) for p, row_file, _ in data_files(path)]
 
 
@@ -275,41 +322,42 @@ def assert_same_file(actual: pq.ParquetFile, expected: pq.ParquetFile) -> None:
 
 
 def assert_same_dataset(actual: str, expected: str) -> None:
-    """Compares two columnar tables, or two columnar matrix tables, by value. Data file paths may
-    differ."""
+    """Compares two columnar tables, or two columnar matrix tables, by value. File paths may differ."""
     actual_manifest = read_manifest(actual)
     expected_manifest = read_manifest(expected)
-    assert without_schemas(actual_manifest) == without_schemas(expected_manifest)
+    assert without_schemas_and_paths(actual_manifest) == without_schemas_and_paths(expected_manifest)
     for component in ('rows', 'globals', 'cols', 'entries'):
         if component in expected_manifest:
             actual_schema = decode_schema(actual_manifest[component]['schema'])
             assert actual_schema.equals(decode_schema(expected_manifest[component]['schema']), check_metadata=True)
 
-    actual_partitions = data_files(actual)
-    expected_partitions = data_files(expected)
-    assert len(actual_partitions) == len(expected_partitions)
-    for (actual_partition, actual_rows, actual_entries), (expected_partition, expected_rows, expected_entries) in zip(
-        actual_partitions, expected_partitions
-    ):
-        for p in (actual_partition, expected_partition):
-            del p['row_file']['path']
-            for f in p.get('entry_files', []):
-                del f['path']
-        assert actual_partition == expected_partition
-        assert_same_file(actual_rows, expected_rows)
-        assert len(actual_entries) == len(expected_entries)
-        for a, e in zip(actual_entries, expected_entries):
-            assert_same_file(a, e)
+    if expected_manifest['globals']['file'] is not None:
+        assert_same_file(globals_file(actual), globals_file(expected))
+    # Each component's file table, and the data files it lists.
+    for component in ('rows', 'cols', 'entries'):
+        if component not in expected_manifest:
+            continue
+        actual_table = file_table(actual, component)
+        expected_table = file_table(expected, component)
+        assert actual_table.schema_arrow.equals(expected_table.schema_arrow, check_metadata=True)
+        actual_rows = actual_table.read().to_pylist()
+        expected_rows = expected_table.read().to_pylist()
+        assert len(actual_rows) == len(expected_rows)
+        for a, e in zip(actual_rows, expected_rows):
+            assert_same_file(
+                read_parquet_file(f'{actual}/{a["file"]["path"]}'), read_parquet_file(f'{expected}/{e["file"]["path"]}')
+            )
+            assert {**a, 'file': {**a['file'], 'path': None}} == {**e, 'file': {**e['file'], 'path': None}}
 
-    partitions_schema = read_parquet_file(f'{actual}/partitions.parquet').schema_arrow
-    assert partitions_schema.equals(
-        read_parquet_file(f'{expected}/partitions.parquet').schema_arrow, check_metadata=True
-    )
-    files = ['globals.parquet'] if expected_manifest['globals']['file'] is not None else []
-    if 'cols' in expected_manifest:
-        files.append('cols.parquet')
-    for file in files:
-        assert_same_file(read_parquet_file(f'{actual}/{file}'), read_parquet_file(f'{expected}/{file}'))
+
+def rewrite_file_table(path: str, component: str, f) -> None:
+    """Rewrites the file table of ``component`` with pyarrow, replacing its rows ``rows`` with
+    ``f(rows)``. The file table keeps its Arrow schema."""
+    file_path = file_table_path(path, component)
+    table = read_parquet_file(file_path).read()
+    with hfs.open(file_path, 'wb') as out:
+        pq.write_table(pa.Table.from_pylist(f(table.to_pylist()), schema=table.schema), out, store_schema=True)
+    drop_checksum(file_path)
 
 
 def local_path(path: str) -> str:

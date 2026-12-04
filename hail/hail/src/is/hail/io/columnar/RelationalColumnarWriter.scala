@@ -20,7 +20,7 @@ import java.io.OutputStreamWriter
 import java.nio.charset.StandardCharsets
 
 import org.apache.spark.sql.Row
-import org.json4s.{JArray, JBool, JInt, JNull, JObject, JString, JValue}
+import org.json4s.{JArray, JBool, JNull, JObject, JString, JValue}
 import org.json4s.jackson.JsonMethods
 
 /** Writes tables and matrix tables in the columnar format
@@ -32,26 +32,37 @@ object RelationalColumnarWriter {
   val FormatVersion: String = "0.1"
   val Container: String = "parquet"
   val ManifestFile: String = "manifest.json"
-  val PartitionsFile: String = "partitions.parquet"
-  val GlobalsFile: String = "globals.parquet"
-  val ColsFile: String = "cols.parquet"
   val RowsDirectory: String = "rows"
+  val ColsDirectory: String = "cols"
   val EntriesDirectory: String = "entries"
+
+  // What the driver writes besides `manifest.json`. Each name is its prefix, the write's UUID and
+  // `.parquet` (see `driverFile`), so `manifest.json` is the only fixed name (spec section 2).
+  val GlobalsFilePrefix: String = "globals-"
+  val RowsFileTablePrefix: String = s"$RowsDirectory/files-"
+  val ColsFileTablePrefix: String = s"$ColsDirectory/files-"
+  val EntriesFileTablePrefix: String = s"$EntriesDirectory/files-"
+  // There is one column block, so one column file.
+  val ColumnFilePrefix: String = s"$ColsDirectory/block-0-"
+
+  /** The path, relative to the dataset, of the file with prefix `prefix` in the write `uuid`. */
+  def driverFile(prefix: String, uuid: String): String = s"$prefix$uuid.parquet"
+
   val DefaultRowIdField: String = "__row_id"
   val DefaultColIdxField: String = "__col_idx"
   val DefaultEntryValidField: String = "__entry_valid"
 
-  /** A field of the partitions table: its type, and its value given one row file's write result
-    * (see [[ColumnarPartitionWriter]]) and its partition index.
+  /** A field of the rows or entries file table (spec section 4.1): its type, and its value given
+    * one row partition's write result (see [[ColumnarPartitionWriter]]) and its partition index.
     */
-  private case class PartitionsField(name: String, typ: PType, value: (Atom, Atom) => IR)
+  private case class FileTableField(name: String, typ: PType, value: (Atom, Atom) => IR)
 
-  /** The `start` and `end` fields of a keyed table's partitions table. */
+  /** The `start` and `end` fields of a keyed table's rows file table. */
   private def boundFields(rowPType: PStruct, key: IndexedSeq[String])
-    : IndexedSeq[PartitionsField] = {
+    : IndexedSeq[FileTableField] = {
     val boundPType = rowPType.selectFields(key).setRequired(false)
     def bound(name: String, resultField: String) =
-      PartitionsField(
+      FileTableField(
         name,
         boundPType,
         (part, _) =>
@@ -155,52 +166,54 @@ object RelationalColumnarWriter {
     }
     val rowWriter = ColumnarPartitionWriter(path, rowPType, key, Some(rowIdField), entries)
 
-    val partitionsFields =
-      (PartitionsField("partition_index", PInt32(true), (_, idx) => idx) +: bounds) ++ FastSeq(
-        PartitionsField("row_count", PInt64(true), (part, _) => GetField(part, "rowCount")),
-        PartitionsField("row_file", fileRefPType, (part, _) => fileRef(GetField(part, "path"))),
-      ) ++ matrix.map { _ =>
-        // One entry file per column block, and there is one column block.
-        PartitionsField(
-          "entry_files",
-          PCanonicalArray(fileRefPType, true),
-          (part, _) => MakeArray(fileRef(GetField(part, "entryPath"))),
-        )
-      }
-    val partitionsWriter = ColumnarPartitionWriter(
-      path,
-      PCanonicalStruct(true, partitionsFields.map(f => f.name -> f.typ): _*),
-      FastSeq(),
-      None,
-    )
-
     def fileContext(relPath: IR, partitionIndex: IR): IR =
       MakeStruct(FastSeq("path" -> relPath, "partitionIndex" -> partitionIndex))
 
-    def partitionsTable(parts: IR): IR =
-      mapIR(zipWithIndex(ToStream(parts))) { elt =>
-        bindIRs(GetField(elt, "elt"), GetField(elt, "idx")) { case Seq(part, idx) =>
-          MakeStruct(partitionsFields.map(f => f.name -> f.value(part, idx)))
-        }
-      }
+    /** A writer of a file with no key and no Row ID, such as a file table, which the driver writes
+      * whole.
+      */
+    def driverWriter(fields: (String, PType)*): ColumnarPartitionWriter =
+      ColumnarPartitionWriter(path, PCanonicalStruct(true, fields: _*), FastSeq(), None)
+
+    /** Writes the file table with fields `fields` to `relPath`: one row per row partition's write
+      * result in `parts`.
+      */
+    def writeFileTable(fields: IndexedSeq[FileTableField], parts: IR, relPath: IR): IR =
+      WritePartition(
+        mapIR(zipWithIndex(ToStream(parts))) { elt =>
+          bindIRs(GetField(elt, "elt"), GetField(elt, "idx")) { case Seq(part, idx) =>
+            MakeStruct(fields.map(f => f.name -> f.value(part, idx)))
+          }
+        },
+        fileContext(relPath, I32(0)),
+        driverWriter(fields.map(f => f.name -> f.typ): _*),
+      )
+
+    val rowsFileTableFields =
+      (FileTableField("partition_index", PInt32(true), (_, idx) => idx) +: bounds) ++ FastSeq(
+        FileTableField("row_count", PInt64(true), (part, _) => GetField(part, "rowCount")),
+        FileTableField("file", fileRefPType, (part, _) => fileRef(GetField(part, "path"))),
+      )
+
+    // One entry file per row partition and column block, and there is one column block.
+    val entriesFileTableFields = FastSeq(
+      FileTableField("partition_index", PInt32(true), (_, idx) => idx),
+      FileTableField("block_index", PInt32(true), (_, _) => I32(0)),
+      FileTableField("file", fileRefPType, (part, _) => fileRef(GetField(part, "entryPath"))),
+    )
 
     val globalsWriter =
       if (globalPType.size == 0) None
       else Some(ColumnarPartitionWriter(path, globalPType, FastSeq(), None))
 
-    // The columns file holds each column's index, then its fields (spec section 4.4).
+    // A column file holds each column's index, then its fields (spec section 4.4). The one column
+    // block holds every column, so its column file does too.
     val cols = matrix.map { m =>
       val colIdxField = ColumnarSchema.internalFieldName(DefaultColIdxField, m.colPType.fieldNames)
-      val writer = ColumnarPartitionWriter(
-        path,
-        PCanonicalStruct(
-          true,
-          (colIdxField -> PInt32(true)) +: m.colPType.fields.map(f => f.name -> f.typ): _*
-        ),
-        FastSeq(),
-        None,
+      val writer = driverWriter(
+        (colIdxField -> PInt32(true)) +: m.colPType.fields.map(f => f.name -> f.typ): _*
       )
-      def write(globals: IR): IR =
+      def write(globals: IR, relPath: IR): IR =
         WritePartition(
           mapIR(zipWithIndex(ToStream(GetField(globals, m.colsField)))) { elt =>
             bindIR(GetField(elt, "elt")) { col =>
@@ -210,7 +223,7 @@ object RelationalColumnarWriter {
               )
             }
           },
-          fileContext(Str(ColsFile), I32(0)),
+          fileContext(relPath, I32(0)),
           writer,
         )
       (colIdxField, writer, write _)
@@ -218,6 +231,43 @@ object RelationalColumnarWriter {
 
     def columnCount(globals: IR): Option[IR] =
       matrix.map(m => ArrayLen(GetField(globals, m.colsField)))
+
+    val colsFileTableFields: IndexedSeq[(String, PType)] = FastSeq(
+      "block_index" -> PInt32(true),
+      "col_start" -> PInt32(true),
+      "col_count" -> PInt32(true),
+      "file" -> fileRefPType,
+    )
+
+    /** Writes the columns file table (spec section 4.1.2) to `relPath`: its one column block, whose
+      * column file is at `columnFile`.
+      */
+    def writeColsFileTable(globals: IR, columnFile: IR, relPath: IR): IR = {
+      val block = MakeStruct(FastSeq(
+        "block_index" -> I32(0),
+        "col_start" -> I32(0),
+        "col_count" -> columnCount(globals).get,
+        "file" -> fileRef(columnFile),
+      ))
+      WritePartition(
+        MakeStream(FastSeq[IR](block), TStream(block.typ)),
+        fileContext(relPath, I32(0)),
+        driverWriter(colsFileTableFields: _*),
+      )
+    }
+
+    /** Whether no two columns share a column key. Unkeyed columns are never distinctly keyed, as
+      * unkeyed rows aren't.
+      */
+    def colsDistinctlyKeyed(globals: IR): IR =
+      matrix.filter(_.colKey.nonEmpty) match {
+        case None => False()
+        case Some(m) =>
+          bindIR(GetField(globals, m.colsField)) { cols =>
+            ArrayLen(CastToArray(ToSet(mapIR(ToStream(cols))(SelectFields(_, m.colKey))))) ceq
+              ArrayLen(cols)
+          }
+      }
 
     val d = digitsNeeded(ts.numPartitions)
     val writeContexts = Literal(
@@ -256,23 +306,33 @@ object RelationalColumnarWriter {
       val distinctlyKeyed = foldIR(ToStream(parts), Literal.coerce(TBoolean, key.nonEmpty)) {
         (acc, part) => acc && GetField(part, "distinct")
       }
-      MakeStruct(
-        FastSeq(
-          "partitions" -> WritePartition(
-            partitionsTable(parts),
-            fileContext(Str(PartitionsFile), I32(0)),
-            partitionsWriter,
-          ),
-          "distinctlyKeyed" -> distinctlyKeyed,
-          "columnCount" -> columnCount(globals).getOrElse(I32(0)),
-        ) ++ globalsWriter.map { w =>
-          "globals" -> WritePartition(
-            MakeStream(FastSeq[IR](globals), TStream(globals.typ)),
-            fileContext(Str(GlobalsFile), I32(0)),
-            w,
-          )
-        } ++ cols.map { case (_, _, write) => "cols" -> write(globals) }
-      )
+      // The driver's files share a UUID, which the commit needs to name them in the manifest.
+      bindIR(UUID4()) { uuid =>
+        def file(prefix: String): IR = Str(prefix) + uuid + Str(".parquet")
+        MakeStruct(
+          FastSeq[(String, IR)](
+            "uuid" -> uuid,
+            "rowsFileTable" ->
+              writeFileTable(rowsFileTableFields, parts, file(RowsFileTablePrefix)),
+            "distinctlyKeyed" -> distinctlyKeyed,
+            "colsDistinctlyKeyed" -> colsDistinctlyKeyed(globals),
+          ) ++ globalsWriter.map { w =>
+            "globals" -> WritePartition(
+              MakeStream(FastSeq[IR](globals), TStream(globals.typ)),
+              fileContext(file(GlobalsFilePrefix), I32(0)),
+              w,
+            )
+          } ++ cols.toSeq.flatMap { case (_, _, write) =>
+            FastSeq[(String, IR)](
+              "cols" -> write(globals, file(ColumnFilePrefix)),
+              "colsFileTable" ->
+                writeColsFileTable(globals, file(ColumnFilePrefix), file(ColsFileTablePrefix)),
+              "entriesFileTable" ->
+                writeFileTable(entriesFileTableFields, parts, file(EntriesFileTablePrefix)),
+            )
+          }
+        )
+      }
     }
 
     val manifest = ColumnarManifestWriter(
@@ -299,7 +359,9 @@ object RelationalColumnarWriter {
   }
 }
 
-/** What a matrix table's `manifest.json` adds to a table's, apart from the column count. */
+/** What a matrix table's `manifest.json` adds to a table's, apart from what is only known after the
+  * write.
+  */
 case class ColumnarMatrixManifest(
   colsSchema: String,
   colKey: IndexedSeq[String],
@@ -327,21 +389,24 @@ case class ColumnarManifestWriter(
 
   private def strings(xs: IndexedSeq[String]): JValue = JArray(xs.map(JString(_)).toList)
 
-  /** The manifest, given what is only known after the write. `columnCount` is ignored for a table.
+  /** The manifest, given what is only known after the write: whether the rows and the columns are
+    * distinctly keyed, and the UUID in the names of the files the driver wrote.
+    * `colsDistinctlyKeyed` is ignored for a table.
     */
-  def toJson(distinctlyKeyed: Boolean, columnCount: Int): JValue = {
+  def toJson(distinctlyKeyed: Boolean, colsDistinctlyKeyed: Boolean, uuid: String): JValue = {
+    def file(prefix: String): JValue = fileRef(driverFile(prefix, uuid))
     val matrixFields = matrix.toList.flatMap { m =>
       List(
         "cols" -> JObject(
           "schema" -> JString(m.colsSchema),
           "key" -> strings(m.colKey),
-          "count" -> JInt(columnCount),
-          "file" -> fileRef(ColsFile),
+          "distinctly_keyed" -> JBool(colsDistinctlyKeyed),
+          "files" -> file(ColsFileTablePrefix),
         ),
         "entries" -> JObject(
           "schema" -> JString(m.entriesSchema),
           "layout" -> JString("dense"),
-          "column_blocks" -> JArray(List(JObject("start" -> JInt(0), "end" -> JInt(columnCount)))),
+          "files" -> file(EntriesFileTablePrefix),
         ),
       )
     }
@@ -357,27 +422,33 @@ case class ColumnarManifestWriter(
           "schema" -> JString(rowsSchema),
           "key" -> strings(key),
           "distinctly_keyed" -> JBool(distinctlyKeyed),
+          "files" -> file(RowsFileTablePrefix),
         ),
         "globals" -> JObject(
           "schema" -> JString(globalsSchema),
-          "file" -> (if (hasGlobalsFile) fileRef(GlobalsFile) else JNull),
+          "file" -> (if (hasGlobalsFile) file(GlobalsFilePrefix) else JNull),
         ),
-        "partitions" -> fileRef(PartitionsFile),
         "internal_fields" -> JObject(internalFields),
         "reference_genomes" -> JArray(referenceGenomes.map(_.toJSON).toList),
       ) ++ matrixFields
     )
   }
 
-  def write(fs: FS, path: String, distinctlyKeyed: Boolean, columnCount: Int): Unit =
+  def write(
+    fs: FS,
+    path: String,
+    distinctlyKeyed: Boolean,
+    colsDistinctlyKeyed: Boolean,
+    uuid: String,
+  ): Unit =
     using(new OutputStreamWriter(fs.create(s"$path/$ManifestFile"), StandardCharsets.UTF_8)) {
-      out => out.write(JsonMethods.compact(toJson(distinctlyKeyed, columnCount)))
+      out => out.write(JsonMethods.compact(toJson(distinctlyKeyed, colsDistinctlyKeyed, uuid)))
     }
 }
 
 /** Prepares the output directory, runs the write, and then commits it by writing `manifest.json`.
-  * The annotation is the write's result, a struct with a boolean `distinctlyKeyed` field and an
-  * int32 `columnCount` field.
+  * The annotation is the write's result, a struct with boolean `distinctlyKeyed` and
+  * `colsDistinctlyKeyed` fields and the string `uuid` in the names of the files the driver wrote.
   */
 case class ColumnarCommit(
   path: String,
@@ -405,17 +476,20 @@ case class ColumnarCommit(
       )
     cb += fs.invoke[String, Unit]("mkDir", path)
     cb += fs.invoke[String, Unit]("mkDir", s"$path/$RowsDirectory")
-    if (manifest.matrix.isDefined)
+    if (manifest.matrix.isDefined) {
+      cb += fs.invoke[String, Unit]("mkDir", s"$path/$ColsDirectory")
       cb += fs.invoke[String, Unit]("mkDir", s"$path/$EntriesDirectory")
+    }
 
     val result = writeAnnotations.getOrAssert(cb).asBaseStruct
     def field(name: String): SValue = result.loadField(cb, name).getOrAssert(cb)
-    cb += cb.emb.getObject(manifest).invoke[FS, String, Boolean, Int, Unit](
+    cb += cb.emb.getObject(manifest).invoke[FS, String, Boolean, Boolean, String, Unit](
       "write",
       fs,
       path,
       field("distinctlyKeyed").asBoolean.value,
-      field("columnCount").asInt.value,
+      field("colsDistinctlyKeyed").asBoolean.value,
+      field("uuid").asString.loadString(cb),
     )
   }
 }
