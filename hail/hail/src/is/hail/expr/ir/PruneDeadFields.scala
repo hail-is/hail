@@ -1790,7 +1790,7 @@ object PruneDeadFields extends Logging {
         val states = new MatrixStates(child.typ)
         recurWithEnv(
           query,
-          query.typ,
+          requestedType,
           Binds.matrixAggregate(env, states.global, states.col, states.row, states.entry),
         )
         val dep = MatrixType(
