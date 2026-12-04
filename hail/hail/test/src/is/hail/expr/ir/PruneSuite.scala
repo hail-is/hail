@@ -1,6 +1,7 @@
 package is.hail.expr.ir
 
 import is.hail.ParameterizedTest
+import is.hail.TestUtils.unoptimized
 import is.hail.annotations.RowSeq
 import is.hail.backend.ExecuteContext
 import is.hail.collection.FastSeq
@@ -17,6 +18,7 @@ import is.hail.types.virtual._
 
 import scala.collection.immutable.ArraySeq
 
+import org.apache.spark.sql.Row
 import org.json4s.JValue
 import org.junit.jupiter.api.Test
 
@@ -877,6 +879,42 @@ class PruneSuite {
   @Test def testStreamDropMemo(implicit ctx: ExecuteContext): Unit =
     checkMemo(StreamDrop(st, I32(2)), TStream(justA), ArraySeq(TStream(justA), null), refEnv)
 
+  def testPassThroughMemo(): IndexedSeq[(IR, Type, IndexedSeq[Type])] = {
+    val kvType = TStruct("k" -> ref.typ, "v" -> ref.typ)
+    def kvStream: IR =
+      MakeStream(FastSeq(MakeStruct(FastSeq("k" -> ref, "v" -> ref))), TStream(kvType))
+    def set: IR = ToSet(st)
+    def dict: IR = ToDict(kvStream)
+    val kvJustB = TStruct("k" -> ref.typ, "v" -> justB)
+    FastSeq(
+      (ToArray(st), TArray(justA), FastSeq(TStream(justA))),
+      (ToStream(arr), TStream(justA), FastSeq(TArray(justA))),
+      (ToStream(set), TStream(justA), FastSeq(TSet(ref.typ))),
+      (ToStream(dict), TStream(TStruct("value" -> justA)), FastSeq(TDict(ref.typ, justA))),
+      (CastToArray(arr), TArray(justA), FastSeq(TArray(justA))),
+      (CastToArray(set), TArray(justA), FastSeq(TSet(ref.typ))),
+      (CastToArray(dict), TArray(TStruct("key" -> justA)), FastSeq(TDict(ref.typ, empty))),
+      (
+        ArraySlice(arr, I32(0), Some(I32(1)), I32(1), ErrorIDs.NO_ERROR),
+        TArray(justA),
+        FastSeq(TArray(justA), null, null, null),
+      ),
+      (ToDict(kvStream), TDict(justA, justB), FastSeq(TStream(kvJustB))),
+      (GroupByKey(kvStream), TDict(justA, TArray(justB)), FastSeq(TStream(kvJustB))),
+      (ConsoleLog(Str("m"), ref), justA, FastSeq(null, justA)),
+      (StreamLen(st), TInt32, FastSeq(TStream(empty))),
+    )
+  }
+
+  @ParameterizedTest
+  def testPassThroughMemo(
+    ir: IR,
+    requestedType: Type,
+    expected: IndexedSeq[Type],
+  )(implicit ctx: ExecuteContext
+  ): Unit =
+    checkMemo(ir, requestedType, expected, refEnv)
+
   @Test def testStreamMapMemo(implicit ctx: ExecuteContext): Unit =
     checkMemo(
       mapIR(st)(x => x),
@@ -1503,6 +1541,16 @@ class PruneSuite {
         TNDArray(subsetTS("b"), Nat(1)),
         TNDArray(TStruct(("b", TInt64)), Nat(1)),
       ),
+      (
+        ToDict(MakeStream(makestruct("k" -> NA(ts), "v" -> NA(ts)))),
+        TDict(subsetTS("a"), subsetTS("b")),
+        TStream(TStruct("k" -> ts, "v" -> subsetTS("b"))),
+      ),
+      (
+        GroupByKey(MakeStream(makestruct("k" -> NA(ts), "v" -> NA(ts)))),
+        TDict(subsetTS("a"), TArray(subsetTS("b"))),
+        TStream(TStruct("k" -> ts, "v" -> subsetTS("b"))),
+      ),
     )
 
   @ParameterizedTest
@@ -1913,5 +1961,29 @@ class PruneSuite {
     }
 
     checkRebuild(ir0, TStruct("c" -> TInt32))(checker)
+  }
+
+  @Test def testCastToArrayDoesNotNarrowSet(implicit ctx: ExecuteContext): Unit = {
+    val setType = TSet(TStruct("a" -> TInt32, "b" -> TString))
+
+    def explodedA: IR =
+      TableRange(1, 1)
+        .mapRows { (_, row) =>
+          row.insert(
+            "s" -> CastToArray(
+              Literal(setType, Set(RowSeq(1, "x"), RowSeq(1, "y")))
+                .if_(row.get("idx") ceq I32(0))(NA(setType))
+            )
+          )
+        }
+        .explode("s")
+        .mapRows((_, row) => makestruct("idx" -> row.get("idx"), "a" -> row.get("s", "a")))
+        .keyBy(FastSeq())
+        .collect
+
+    val expected = unoptimized(Interpret[Row](_, explodedA))
+    val pruned = PruneDeadFields(ctx, explodedA).asInstanceOf[IR]
+    val actual = unoptimized(Interpret[Row](_, pruned))
+    assert(actual == expected, s"\n${Pretty(ctx, pruned)}")
   }
 }
