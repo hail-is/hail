@@ -24,6 +24,7 @@ object `package` extends HailScalaModule:
   override def moduleDeps: Seq[JavaModule] =
     Seq(
       build.hail.utils,
+      build.hail.fs,
       build.hail.memory(if buildMode == CI then "debug" else "release"),
     )
 
@@ -99,20 +100,6 @@ object `package` extends HailScalaModule:
       `asm`,
       `asm-analysis`,
       `asm-util`,
-      `google-auth-library-oauth2-http`
-        .mvn
-        .excludeOrg(
-          "commons-codec",
-          "org.apache.httpcomponents",
-          "org.slf4j",
-        ),
-      `google-cloud-storage`
-        .mvn
-        .excludeOrg(
-          "com.fasterxml.jackson.core",
-          "commons-codec",
-          "org.slf4j",
-        ),
       (`elasticsearch-spark` :: "9.2.1")
         .excludeOrg(
           "commons-logging",
@@ -120,7 +107,6 @@ object `package` extends HailScalaModule:
           "org.slf4j",
         ),
       `freemarker` :: "2.3.31",
-      (`htsjdk` :: "3.0.5").excludeOrg("*"),
       (`jdistlib` :: "0.4.5").excludeOrg("*"),
       `jna` :: "5.13.0",
       `log4j-api-scala`.mvn.excludeOrg("*"),

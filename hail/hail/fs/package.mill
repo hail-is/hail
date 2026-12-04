@@ -1,0 +1,47 @@
+package build.hail.fs
+
+import mill.T
+import mill.scalalib.{Dep, JavaModule}
+
+import build.HailScalaModule
+
+import millbuild.BuildConfig.*
+import millbuild.MvnCoordinate.*
+
+object `package` extends HailScalaModule:
+
+  override def moduleDeps: Seq[JavaModule] =
+    Seq(build.hail.utils)
+
+  override def compileMvnDeps: T[Seq[Dep]] =
+    Vector[Dep](
+      `commons-compress` :: "1.28.0",
+      `commons-io` :: "2.21.0",
+      `hadoop-client-api` :: "3.4.2",
+      `httpclient` :: "4.5.14",
+      `json4s-jackson` :: "4.0.7",
+      `log4j-api`,
+      `lz4-java` :: "1.8.0",
+      `netty-transport-classes-epoll` :: "4.2.7.Final",
+      `netty-transport-native-unix-common` :: "4.2.7.Final",
+      `scala-parallel-collections` :: "1.2.0",
+    )
+
+  override def mvnDeps: T[Seq[Dep]] =
+    Vector[Dep](
+      `google-auth-library-oauth2-http`
+        .mvn
+        .excludeOrg(
+          "commons-codec",
+          "org.apache.httpcomponents",
+          "org.slf4j",
+        ),
+      `google-cloud-storage`
+        .mvn
+        .excludeOrg(
+          "com.fasterxml.jackson.core",
+          "commons-codec",
+          "org.slf4j",
+        ),
+      (`htsjdk` :: "3.0.5").excludeOrg("*"),
+    )
