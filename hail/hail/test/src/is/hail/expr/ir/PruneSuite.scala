@@ -6,11 +6,12 @@ import is.hail.backend.ExecuteContext
 import is.hail.collection.FastSeq
 import is.hail.expr.Nat
 import is.hail.expr.ir.PruneDeadFields.TypeState
+import is.hail.expr.ir.agg.{PhysicalAggSig, TypedStateSig}
 import is.hail.expr.ir.defs._
 import is.hail.expr.ir.implicits.forTesting._
 import is.hail.expr.ir.lowering.{ExecuteRelational, LoweringContext}
 import is.hail.methods.{ForceCountMatrixTable, ForceCountTable}
-import is.hail.rvd.RVD
+import is.hail.rvd.{RVD, RVDPartitioner}
 import is.hail.types._
 import is.hail.types.virtual._
 
@@ -107,8 +108,9 @@ class PruneSuite {
   def checkRebuild[T <: BaseIR](
     ir: T,
     requestedType: BaseType,
-    f: (T, T) => Boolean = (left: T, right: T) => left == right,
     env: BindingEnv[Type] = BindingEnv.empty,
+  )(
+    f: T => Boolean
   )(implicit ctx: ExecuteContext
   ): Unit = {
     TypeCheck(ctx, ir, env)
@@ -131,8 +133,9 @@ class PruneSuite {
           ms.rebuildState,
         )
     }).asInstanceOf[T]
+    TypeCheck(ctx, rebuilt, env)
     assert(
-      f(ir, rebuilt),
+      f(rebuilt),
       s"IR did not rebuild the same:\n  Base:    ${Pretty.sexprStyle(ir)}\n  Rebuilt: ${Pretty.sexprStyle(rebuilt)}",
     )
   }
@@ -979,6 +982,37 @@ class PruneSuite {
       refEnv,
     )
 
+  @Test def testStreamFold2Memo(implicit ctx: ExecuteContext): Unit =
+    checkMemo(
+      fold2IR(st, ref) { case (elt, Seq(acc)) =>
+        makestruct("a" -> elt.get("a"), "b" -> acc.get("b"), "c" -> acc.get("c"))
+      } { case Seq(acc) => acc.get("c") },
+      TInt32,
+      ArraySeq(TStream(justA), ref.typ, null, null),
+      refEnv,
+    )
+
+  @Test def testRunAggScanMemo(implicit ctx: ExecuteContext): Unit = {
+    val sig = PhysicalAggSig(
+      Sum(),
+      TypedStateSig(VirtualTypeWithReq.fullyOptional(TFloat64).setRequired(true)),
+    )
+    val elt = Ref(freshName(), ref.typ)
+    checkMemo(
+      RunAggScan(
+        st,
+        elt.name,
+        InitOp(0, FastSeq(), sig),
+        SeqOp(0, FastSeq(elt.get("a").toD), sig),
+        makestruct("b" -> elt.get("b"), "s" -> ResultOp(0, sig)),
+        ArraySeq(sig.state),
+      ),
+      TStream(TStruct("b" -> TInt32, "s" -> TFloat64)),
+      ArraySeq(TStream(aAndB), null, null, null),
+      refEnv,
+    )
+  }
+
   @Test def testStreamJoinRightDistinct(implicit ctx: ExecuteContext): Unit = {
     checkMemo(
       joinRightDistinctIR(
@@ -1039,14 +1073,11 @@ class PruneSuite {
       ),
     )
 
-    checkRebuild[StreamLeftIntervalJoin](
-      join,
-      TStream(requestedElemType),
-      (_, pruned) =>
-        pruned.left.typ == TStream(prunedLElemType) &&
-          pruned.right.typ == TStream(prunedRElemType) &&
-          pruned.body.typ == requestedElemType,
-    )
+    checkRebuild(join, TStream(requestedElemType)) { pruned =>
+      pruned.left.typ == TStream(prunedLElemType) &&
+      pruned.right.typ == TStream(prunedRElemType) &&
+      pruned.body.typ == requestedElemType
+    }
   }
 
   @Test def testStreamForMemo(implicit ctx: ExecuteContext): Unit = {
@@ -1276,105 +1307,196 @@ class PruneSuite {
       ArraySeq(subsetMatrixTable(mat.typ, "global.g1", "NO_COL_KEY"), null),
     )
 
-  @Test def testTableFilterRebuild(implicit ctx: ExecuteContext): Unit = {
-    checkRebuild(
-      TableFilter(tr, tableRefBoolean(tr.typ, "row.2")),
-      subsetTable(tr.typ, "row.3"),
-      (_: BaseIR, r: BaseIR) => {
-        val tf = r.asInstanceOf[TableFilter]
-        TypeCheck(ctx, tf.pred, PruneDeadFields.relationalTypeToEnv(tf.typ))
-        tf.child.typ == subsetTable(tr.typ, "row.3", "row.2")
+  def testRebuildFirstChildType()(implicit ctx: ExecuteContext)
+    : IndexedSeq[(BaseIR, BaseType, BaseType)] =
+    FastSeq(
+      (
+        TableFilter(tr, tableRefBoolean(tr.typ, "row.2")),
+        subsetTable(tr.typ, "row.3"),
+        subsetTable(tr.typ, "row.3", "row.2"),
+      ), {
+        val tmr = TableMapRows(tr, tableRefStruct(tr.typ, "row.2", "global.g1"))
+        (
+          tmr,
+          subsetTable(tmr.typ, "row.foo"),
+          subsetTable(tr.typ, "row.2", "global.g1", "row.3"),
+        )
+      }, {
+        val tmr = TableMapRows(tr, tableRefStruct(tr.typ, "row.2", "global.g1"))
+        (
+          tmr,
+          subsetTable(tmr.typ, "row.foo", "NO_KEY"),
+          subsetTable(
+            tr.typ,
+            "row.2",
+            "global.g1",
+            "row.3",
+            "NO_KEY",
+          ), // FIXME: remove row.3 when TableRead is fixed
+        )
+      }, {
+        val tmg = TableMapGlobals(tr, tableRefStruct(tr.typ.copy(key = FastSeq()), "global.g1"))
+        (tmg, subsetTable(tmg.typ, "global.foo"), subsetTable(tr.typ, "global.g1"))
+      }, {
+        val tmg = tr.mapGlobals((_, _) =>
+          makestruct("foo" -> ApplyAggOp(PrevNonnull())(tableRefBoolean(tr.typ, "row.2")))
+        )
+        (tmg, subsetTable(tmg.typ, "global.foo"), subsetTable(tr.typ, "row.2"))
+      }, {
+        val tmg = tr.mapGlobals((_, _) =>
+          makestruct("foo" -> ApplyAggOp(PrevNonnull())(tableRefBoolean(tr.typ, "row.2")))
+        )
+        (tmg, subsetTable(tmg.typ, "global.foo", "NO_KEY"), subsetTable(tr.typ, "row.2"))
       },
-    )
-  }
-
-  @Test def testTableMapRowsRebuild(implicit ctx: ExecuteContext): Unit = {
-    val tmr = TableMapRows(tr, tableRefStruct(tr.typ, "row.2", "global.g1"))
-    checkRebuild(
-      tmr,
-      subsetTable(tmr.typ, "row.foo"),
-      (_: BaseIR, r: BaseIR) => {
-        val tmr = r.asInstanceOf[TableMapRows]
-        TypeCheck(ctx, tmr.newRow, PruneDeadFields.relationalTypeToEnv(tmr.child.typ))
-        tmr.child.typ == subsetTable(tr.typ, "row.2", "global.g1", "row.3")
+      (
+        TableAggregate(tr, ApplyAggOp(PrevNonnull())(tableRefBoolean(tr.typ, "row.2"))),
+        TBoolean,
+        subsetTable(tr.typ, "row.2"),
+      ), {
+        val tka = TableKeyByAndAggregate(
+          tr,
+          ApplyAggOp(PrevNonnull())(tableRefStruct(tr.typ, "row.2")),
+          makestruct("bar" -> tableRefBoolean(tr.typ, "row.3")),
+          None,
+          1,
+        )
+        (tka, subsetTable(tka.typ, "row.foo"), subsetTable(tr.typ, "row.2", "row.3"))
+      }, {
+        val tabk = TableAggregateByKey(
+          tr,
+          ApplyAggOp(PrevNonnull())(Ref(TableIR.rowName, tr.typ.rowType).select("5")),
+        )
+        (tabk, subsetTable(tabk.typ, "row.3", "row.5"), subsetTable(tr.typ, "row.3", "row.5"))
+      }, {
+        val tmp = mapPartitions(tr, 0, 0) { (_, partition) =>
+          partition.streamMap(row => makestruct("3" -> row.get("3"), "foo" -> row.get("2")))
+        }
+        (tmp, subsetTable(tmp.typ, "row.foo"), subsetTable(tr.typ, "row.3", "row.2"))
+      }, {
+        val contextType = TStruct("a" -> TInt32, "b" -> TString)
+        val tg = tableGen(
+          MakeStream(IndexedSeq(NA(contextType)), TStream(contextType)),
+          NA(TStruct("g" -> TInt32)),
+          RVDPartitioner.empty(TStruct.empty),
+        )((context, _) => MakeStream(makestruct("x" -> context.get("a"))))
+        (tg, subsetTable(tg.typ, "row.x"), TStream(TStruct("a" -> TInt32)))
+      }, {
+        val mfc = MatrixFilterCols(mr, matrixRefBoolean(mr.typ, "sa.c2"))
+        (
+          mfc,
+          subsetMatrixTable(mfc.typ, "global.g1"),
+          subsetMatrixTable(mr.typ, "global.g1", "sa.c2"),
+        )
+      }, {
+        val mfr = MatrixFilterRows(mr, matrixRefBoolean(mr.typ, "global.g1", "va.r2"))
+        (
+          mfr,
+          subsetMatrixTable(mfr.typ, "sa.c3", "va.r3"),
+          subsetMatrixTable(mr.typ, "global.g1", "va.r2", "sa.c3", "va.r3"),
+        )
+      }, {
+        val mfe = MatrixFilterEntries(mr, matrixRefBoolean(mr.typ, "sa.c2", "va.r2", "g.e1"))
+        (
+          mfe,
+          subsetMatrixTable(mfe.typ, "global.g1"),
+          subsetMatrixTable(mr.typ, "global.g1", "sa.c2", "va.r2", "g.e1"),
+        )
+      }, {
+        val mmc = MatrixMapCols(mr, matrixRefStruct(mr.typ, "sa.c2"), Some(FastSeq("foo")))
+        (
+          mmc,
+          subsetMatrixTable(mmc.typ, "global.g1", "g.e1", "sa.foo"),
+          subsetMatrixTable(mr.typ, "global.g1", "sa.c2", "g.e1"),
+        )
+      }, {
+        val mme = MatrixMapEntries(mr, matrixRefStruct(mr.typ, "sa.c2", "va.r2"))
+        (
+          mme,
+          subsetMatrixTable(mme.typ, "global.g1", "g.foo"),
+          subsetMatrixTable(mr.typ, "global.g1", "sa.c2", "va.r2"),
+        )
+      }, {
+        val mmg = MatrixMapGlobals(mr, matrixRefStruct(mr.typ, "global.g1"))
+        (
+          mmg,
+          subsetMatrixTable(mmg.typ, "global.foo", "g.e1", "va.r2"),
+          subsetMatrixTable(mr.typ, "global.g1", "va.r2", "g.e1"),
+        )
+      }, {
+        val ma = MatrixAggregateRowsByKey(
+          mr,
+          matrixRefStruct(mr.typ, "sa.c2"),
+          matrixRefStruct(mr.typ, "global.g1"),
+        )
+        (
+          ma,
+          subsetMatrixTable(ma.typ, "va.foo", "g.foo"),
+          subsetMatrixTable(mr.typ, "global.g1", "sa.c2"),
+        )
+      }, {
+        val ma = MatrixAggregateColsByKey(
+          mr,
+          matrixRefStruct(mr.typ, "va.r2"),
+          matrixRefStruct(mr.typ, "global.g1"),
+        )
+        (
+          ma,
+          subsetMatrixTable(ma.typ, "g.foo", "sa.foo"),
+          subsetMatrixTable(mr.typ, "global.g1", "va.r2"),
+        )
       },
+      (
+        MatrixAggregate(mr, ApplyAggOp(Collect())(matrixRefBoolean(mr.typ, "va.r2"))),
+        TBoolean,
+        subsetMatrixTable(mr.typ, "va.r2"),
+      ),
+      (bindIR(NA(ts))(x => x), subsetTS("b"), subsetTS("b")),
+      (MakeArray(IndexedSeq(NA(ts)), TArray(ts)), TArray(subsetTS("b")), subsetTS("b")),
+      (MakeStream(NA(ts)).take(2), TStream(subsetTS("b")), TStream(subsetTS("b"))),
+      (MakeStream(NA(ts)).drop(2), TStream(subsetTS("b")), TStream(subsetTS("b"))),
+      (MakeStream(NA(ts)).streamMap(x => x), TStream(subsetTS("b")), TStream(subsetTS("b"))),
+      (MakeStream(NA(ts)).grouped(2), TStream(TStream(subsetTS("b"))), TStream(subsetTS("b"))),
+      (
+        MakeStream(NA(ts)).groupedByKey(FastSeq("a")),
+        TStream(TStream(subsetTS("b"))),
+        TStream(subsetTS("a", "b")),
+      ),
+      (
+        MakeStream(NA(ts)).streamFlatMap(MakeStream(_)),
+        TStream(subsetTS("b")),
+        TStream(subsetTS("b")),
+      ),
+      /* Even though the type I requested wasn't required, NDArrays always have a required element
+       * type. */
+      (
+        ndMap(ndArrayTS)(x => x),
+        TNDArray(subsetTS("b"), Nat(1)),
+        TNDArray(TStruct(("b", TInt64)), Nat(1)),
+      ),
     )
-
-    val tmr2 = TableMapRows(tr, tableRefStruct(tr.typ, "row.2", "global.g1"))
-    checkRebuild(
-      tmr2,
-      subsetTable(tmr2.typ, "row.foo", "NO_KEY"),
-      (_: BaseIR, r: BaseIR) => {
-        val tmr = r.asInstanceOf[TableMapRows]
-        TypeCheck(ctx, tmr.newRow, PruneDeadFields.relationalTypeToEnv(tmr.child.typ))
-        tmr.child.typ == subsetTable(
-          tr.typ,
-          "row.2",
-          "global.g1",
-          "row.3",
-          "NO_KEY",
-        ) // FIXME: remove row.3 when TableRead is fixed
-      },
-    )
-
-  }
-
-  @Test def testTableMapGlobalsRebuild(implicit ctx: ExecuteContext): Unit = {
-    val tmg = TableMapGlobals(tr, tableRefStruct(tr.typ.copy(key = FastSeq()), "global.g1"))
-    checkRebuild(
-      tmg,
-      subsetTable(tmg.typ, "global.foo"),
-      (_: BaseIR, r: BaseIR) => {
-        val tmg = r.asInstanceOf[TableMapGlobals]
-        TypeCheck(ctx, tmg.newGlobals, PruneDeadFields.relationalTypeToEnv(tmg.child.typ))
-        tmg.child.typ == subsetTable(tr.typ, "global.g1")
-      },
-    )
-  }
-
-  def testTableMapGlobalsAggregationRebuild() = FastSeq(false, true)
 
   @ParameterizedTest
-  def testTableMapGlobalsAggregationRebuild(dropKey: Boolean)(implicit ctx: ExecuteContext)
+  def testRebuildFirstChildType(
+    ir: BaseIR,
+    requestedType: BaseType,
+    expectedChildType: BaseType,
+  )(implicit ctx: ExecuteContext
+  ): Unit =
+    checkRebuild(ir, requestedType)(_.children.head.typ == expectedChildType)
+
+  def testTableJoinElidedRebuild(): IndexedSeq[(TableIR, TableIR) => TableIR] =
+    FastSeq(
+      TableLeftJoinRightDistinct(_, _, "foo"),
+      TableIntervalJoin(_, _, "foo", product = false),
+    )
+
+  @ParameterizedTest
+  def testTableJoinElidedRebuild(join: (TableIR, TableIR) => TableIR)(implicit ctx: ExecuteContext)
     : Unit = {
-    val tmg = tr.mapGlobals((_, _) =>
-      makestruct("foo" -> ApplyAggOp(PrevNonnull())(tableRefBoolean(tr.typ, "row.2")))
-    )
-    val requested =
-      if (dropKey) subsetTable(tmg.typ, "global.foo", "NO_KEY")
-      else subsetTable(tmg.typ, "global.foo")
-    checkRebuild(
-      tmg,
-      requested,
-      (_: BaseIR, r: BaseIR) =>
-        r.asInstanceOf[TableMapGlobals].child.typ == subsetTable(tr.typ, "row.2"),
-    )
-  }
-
-  @Test def testTableLeftJoinRightDistinctRebuild(implicit ctx: ExecuteContext): Unit = {
-    val tk1 = TableKeyBy(tab, ArraySeq("1"))
-    val tk2 = TableKeyBy(tab, ArraySeq("3"))
-    val tj = TableLeftJoinRightDistinct(tk1, tk2, "foo")
-
-    checkRebuild(
-      tj,
-      subsetTable(tj.typ, "row.1", "row.4"),
-      (_: BaseIR, r: BaseIR) =>
-        r.isInstanceOf[TableKeyBy], // no dependence on row.foo elides the join
-    )
-  }
-
-  @Test def testTableIntervalJoinRebuild(implicit ctx: ExecuteContext): Unit = {
-    val tk1 = TableKeyBy(tab, ArraySeq("1"))
-    val tk2 = TableKeyBy(tab, ArraySeq("3"))
-    val tj = TableIntervalJoin(tk1, tk2, "foo", product = false)
-
-    checkRebuild(
-      tj,
-      subsetTable(tj.typ, "row.1", "row.4"),
-      (_: BaseIR, r: BaseIR) =>
-        r.isInstanceOf[TableKeyBy], // no dependence on row.foo elides the join
-    )
+    val tj = join(TableKeyBy(tab, ArraySeq("1")), TableKeyBy(tab, ArraySeq("3")))
+    checkRebuild(tj, subsetTable(tj.typ, "row.1", "row.4"))(
+      _.isInstanceOf[TableKeyBy]
+    ) // no dependence on row.foo elides the join
   }
 
   @Test def testTableUnionRebuildUnifiesRowTypes(implicit ctx: ExecuteContext): Unit = {
@@ -1388,17 +1510,12 @@ class PruneSuite {
       tableRefBoolean(tmap.typ, "row.2"),
     )
     val tunion = TableUnion(FastSeq(tfilter, tmap))
-    checkRebuild(
-      tunion,
-      subsetTable(tunion.typ, "row.foo"),
-      (_: BaseIR, rebuilt: BaseIR) => {
-        val tu = rebuilt.asInstanceOf[TableUnion]
-        val tf = tu.childrenSeq(0)
-        val tm = tu.childrenSeq(1)
-        tf.typ.rowType == tm.typ.rowType &&
-        tu.typ == subsetTable(tunion.typ, "row.foo", "global.g1")
-      },
-    )
+    checkRebuild(tunion, subsetTable(tunion.typ, "row.foo")) { tu =>
+      val tf = tu.childrenSeq(0)
+      val tm = tu.childrenSeq(1)
+      tf.typ.rowType == tm.typ.rowType &&
+      tu.typ == subsetTable(tunion.typ, "row.foo", "global.g1")
+    }
   }
 
   @Test def testTableMultiWayZipJoinRebuildUnifiesRowTypes(implicit ctx: ExecuteContext): Unit = {
@@ -1408,46 +1525,9 @@ class PruneSuite {
     val ts = ArraySeq(t1, t2, t3)
     val tmwzj = TableMultiWayZipJoin(ts, "data", "gbls")
     val childRType = subsetTable(t1.typ, "row.2", "global.g1")
-    checkRebuild(
-      tmwzj,
-      subsetTable(tmwzj.typ, "row.data.2", "global.gbls.g1"),
-      (_: BaseIR, rebuilt: BaseIR) => {
-        val t = rebuilt.asInstanceOf[TableMultiWayZipJoin]
-        t.childrenSeq.forall(c => c.typ == childRType)
-      },
-    )
-  }
-
-  @Test def testMatrixFilterColsRebuild(implicit ctx: ExecuteContext): Unit = {
-    val mfc = MatrixFilterCols(mr, matrixRefBoolean(mr.typ, "sa.c2"))
-    checkRebuild(
-      mfc,
-      subsetMatrixTable(mfc.typ, "global.g1"),
-      (_: BaseIR, r: BaseIR) => {
-        val mfc = r.asInstanceOf[MatrixFilterCols]
-        TypeCheck(ctx, mfc.pred, PruneDeadFields.relationalTypeToEnv(mfc.child.typ))
-        mfc.child.asInstanceOf[MatrixRead].typ == subsetMatrixTable(mr.typ, "global.g1", "sa.c2")
-      },
-    )
-  }
-
-  @Test def testMatrixFilterEntriesRebuild(implicit ctx: ExecuteContext): Unit = {
-    val mfe = MatrixFilterEntries(mr, matrixRefBoolean(mr.typ, "sa.c2", "va.r2", "g.e1"))
-    checkRebuild(
-      mfe,
-      subsetMatrixTable(mfe.typ, "global.g1"),
-      (_: BaseIR, r: BaseIR) => {
-        val mfe = r.asInstanceOf[MatrixFilterEntries]
-        TypeCheck(ctx, mfe.pred, PruneDeadFields.relationalTypeToEnv(mfe.child.typ))
-        mfe.child.asInstanceOf[MatrixRead].typ == subsetMatrixTable(
-          mr.typ,
-          "global.g1",
-          "sa.c2",
-          "va.r2",
-          "g.e1",
-        )
-      },
-    )
+    checkRebuild(tmwzj, subsetTable(tmwzj.typ, "row.data.2", "global.gbls.g1")) { t =>
+      t.childrenSeq.forall(c => c.typ == childRType)
+    }
   }
 
   @Test def testMatrixMapRowsRebuild(implicit ctx: ExecuteContext): Unit = {
@@ -1455,105 +1535,11 @@ class PruneSuite {
       MatrixKeyRowsBy(mr, IndexedSeq.empty),
       matrixRefStruct(mr.typ, "va.r2"),
     )
-    checkRebuild(
-      mmr,
-      subsetMatrixTable(mmr.typ, "global.g1", "g.e1", "va.foo"),
-      (_: BaseIR, r: BaseIR) => {
-        val mmr = r.asInstanceOf[MatrixMapRows]
-        TypeCheck(ctx, mmr.newRow, PruneDeadFields.relationalTypeToEnv(mmr.child.typ))
-        mmr.child.asInstanceOf[MatrixKeyRowsBy].child.asInstanceOf[
-          MatrixRead
-        ].typ == subsetMatrixTable(mr.typ, "global.g1", "va.r2", "g.e1")
-      },
-    )
-  }
-
-  @Test def testMatrixMapColsRebuild(implicit ctx: ExecuteContext): Unit = {
-    val mmc = MatrixMapCols(mr, matrixRefStruct(mr.typ, "sa.c2"), Some(FastSeq("foo")))
-    checkRebuild(
-      mmc,
-      subsetMatrixTable(mmc.typ, "global.g1", "g.e1", "sa.foo"),
-      (_: BaseIR, r: BaseIR) => {
-        val mmc = r.asInstanceOf[MatrixMapCols]
-        TypeCheck(ctx, mmc.newCol, PruneDeadFields.relationalTypeToEnv(mmc.child.typ))
-        mmc.child.asInstanceOf[MatrixRead].typ == subsetMatrixTable(
-          mr.typ,
-          "global.g1",
-          "sa.c2",
-          "g.e1",
-        )
-      },
-    )
-  }
-
-  @Test def testMatrixMapEntriesRebuild(implicit ctx: ExecuteContext): Unit = {
-    val mme = MatrixMapEntries(mr, matrixRefStruct(mr.typ, "sa.c2", "va.r2"))
-    checkRebuild(
-      mme,
-      subsetMatrixTable(mme.typ, "global.g1", "g.foo"),
-      (_: BaseIR, r: BaseIR) => {
-        val mme = r.asInstanceOf[MatrixMapEntries]
-        TypeCheck(ctx, mme.newEntries, PruneDeadFields.relationalTypeToEnv(mme.child.typ))
-        mme.child.asInstanceOf[MatrixRead].typ == subsetMatrixTable(
-          mr.typ,
-          "global.g1",
-          "sa.c2",
-          "va.r2",
-        )
-      },
-    )
-  }
-
-  @Test def testMatrixMapGlobalsRebuild(implicit ctx: ExecuteContext): Unit = {
-    val mmg = MatrixMapGlobals(mr, matrixRefStruct(mr.typ, "global.g1"))
-    checkRebuild(
-      mmg,
-      subsetMatrixTable(mmg.typ, "global.foo", "g.e1", "va.r2"),
-      (_: BaseIR, r: BaseIR) => {
-        val mmg = r.asInstanceOf[MatrixMapGlobals]
-        TypeCheck(ctx, mmg.newGlobals, PruneDeadFields.relationalTypeToEnv(mmg.child.typ))
-        mmg.child.asInstanceOf[MatrixRead].typ == subsetMatrixTable(
-          mr.typ,
-          "global.g1",
-          "va.r2",
-          "g.e1",
-        )
-      },
-    )
-  }
-
-  @Test def testMatrixAggregateRowsByKeyRebuild(implicit ctx: ExecuteContext): Unit = {
-    val ma = MatrixAggregateRowsByKey(
-      mr,
-      matrixRefStruct(mr.typ, "sa.c2"),
-      matrixRefStruct(mr.typ, "global.g1"),
-    )
-    checkRebuild(
-      ma,
-      subsetMatrixTable(ma.typ, "va.foo", "g.foo"),
-      (_: BaseIR, r: BaseIR) => {
-        val ma = r.asInstanceOf[MatrixAggregateRowsByKey]
-        TypeCheck(ctx, ma.entryExpr, PruneDeadFields.relationalTypeToEnv(ma.child.typ))
-        ma.child.asInstanceOf[MatrixRead].typ == subsetMatrixTable(mr.typ, "global.g1", "sa.c2")
-      },
-    )
-  }
-
-  @Test def testMatrixAggregateColsByKeyRebuild(implicit ctx: ExecuteContext): Unit = {
-    val ma = MatrixAggregateColsByKey(
-      mr,
-      matrixRefStruct(mr.typ, "va.r2"),
-      matrixRefStruct(mr.typ, "global.g1"),
-    )
-    checkRebuild(
-      ma,
-      subsetMatrixTable(ma.typ, "g.foo", "sa.foo"),
-      (_: BaseIR, r: BaseIR) => {
-        val ma = r.asInstanceOf[MatrixAggregateColsByKey]
-        TypeCheck(ctx, ma.entryExpr, PruneDeadFields.relationalTypeToEnv(ma.child.typ))
-        ma.child.asInstanceOf[MatrixRead].typ == subsetMatrixTable(mr.typ, "global.g1", "va.r2")
-      },
-    )
+    checkRebuild(mmr, subsetMatrixTable(mmr.typ, "global.g1", "g.e1", "va.foo")) { r =>
+      r.child.asInstanceOf[MatrixKeyRowsBy].child.asInstanceOf[
+        MatrixRead
+      ].typ == subsetMatrixTable(mr.typ, "global.g1", "va.r2", "g.e1")
+    }
   }
 
   @Test def testMatrixUnionRowsRebuild(implicit ctx: ExecuteContext): Unit = {
@@ -1564,11 +1550,7 @@ class PruneSuite {
         MatrixMapCols(mat2, Ref(MatrixIR.colName, mat2.typ.colType), Some(FastSeq("ck"))),
       )),
       mat.typ.copy(colKey = FastSeq()),
-      (_: BaseIR, r: BaseIR) =>
-        r.asInstanceOf[MatrixUnionRows].childrenSeq.forall {
-          _.typ.colKey.isEmpty
-        },
-    )
+    )(r => r.childrenSeq.forall(_.typ.colKey.isEmpty))
   }
 
   @Test def testMatrixUnionColsRebuild(implicit ctx: ExecuteContext): Unit = {
@@ -1597,39 +1579,31 @@ class PruneSuite {
     )
 
     val mucBothSame = MatrixUnionCols(wrappedMat, wrappedMat2, "inner")
-    checkRebuild(mucBothSame, mucBothSame.typ)
-    checkRebuild[MatrixUnionCols](
+    checkRebuild(mucBothSame, mucBothSame.typ)(_ == mucBothSame)
+    checkRebuild(
       mucBothSame,
       mucBothSame.typ.copy(colType = TStruct(("ck", TString), ("c2", TInt32))),
-      (old, rebuilt) =>
-        (old.typ.rowType == rebuilt.typ.rowType) &&
-          (old.typ.globalType == rebuilt.typ.globalType) &&
-          (rebuilt.typ.colType.fieldNames.toIndexedSeq == IndexedSeq("ck", "c2")) &&
-          childrenMatch(rebuilt),
-    )
+    ) { rebuilt =>
+      (mucBothSame.typ.rowType == rebuilt.typ.rowType) &&
+      (mucBothSame.typ.globalType == rebuilt.typ.globalType) &&
+      (rebuilt.typ.colType.fieldNames.toIndexedSeq == IndexedSeq("ck", "c2")) &&
+      childrenMatch(rebuilt)
+    }
 
     /* Since `mat` is a MatrixLiteral, it won't be rebuilt, will keep all fields. But wrappedMat is
      * a MatrixMapCols, so it will drop */
     /* unrequested fields. This test would fail without upcasting in the MatrixUnionCols rebuild
      * rule. */
     val muc2 = MatrixUnionCols(mat, wrappedMat2, "inner")
-    checkRebuild[MatrixUnionCols](
-      muc2,
-      muc2.typ.copy(colType = TStruct(("ck", TString))),
-      (old, rebuilt) =>
-        childrenMatch(rebuilt),
-    )
+    checkRebuild(muc2, muc2.typ.copy(colType = TStruct(("ck", TString))))(childrenMatch)
 
   }
 
   @Test def testMatrixAnnotateRowsTableRebuild(implicit ctx: ExecuteContext): Unit = {
     val tl = TableLiteral(Interpret(MatrixRowsTable(mat), ctx), ctx.theHailClassLoader)
     val mart = MatrixAnnotateRowsTable(mat, tl, "foo", product = false)
-    checkRebuild(
-      mart,
-      subsetMatrixTable(mart.typ),
-      (_: BaseIR, r: BaseIR) =>
-        r.isInstanceOf[MatrixLiteral],
+    checkRebuild[MatrixIR](mart, subsetMatrixTable(mart.typ))(r =>
+      r.isInstanceOf[MatrixLiteral]
     )
   }
 
@@ -1641,136 +1615,33 @@ class PruneSuite {
 
   def subsetTS(fields: String*): TStruct = ts.filterSet(fields.toSet)._1
 
-  @Test def testNARebuild(implicit ctx: ExecuteContext): Unit = {
-    checkRebuild(
-      NA(ts),
-      subsetTS("b"),
-      (_: BaseIR, r: BaseIR) => {
-        val na = r.asInstanceOf[NA]
-        na.typ == subsetTS("b")
-      },
-    )
-  }
+  @Test def testNARebuild(implicit ctx: ExecuteContext): Unit =
+    checkRebuild(NA(ts), subsetTS("b"))(r => r.typ == subsetTS("b"))
 
-  @Test def testIfRebuild(implicit ctx: ExecuteContext): Unit = {
-    checkRebuild(
-      If(True(), NA(ts), NA(ts)),
-      subsetTS("b"),
-      (_: BaseIR, r: BaseIR) => {
-        val ir = r.asInstanceOf[If]
-        ir.cnsq.typ == subsetTS("b") && ir.altr.typ == subsetTS("b")
-      },
-    )
-  }
+  @Test def testIfRebuild(implicit ctx: ExecuteContext): Unit =
+    checkRebuild(If(True(), NA(ts), NA(ts)), subsetTS("b")) { r =>
+      r.cnsq.typ == subsetTS("b") && r.altr.typ == subsetTS("b")
+    }
 
   @Test def testSwitchRebuild(implicit ctx: ExecuteContext): Unit =
-    checkRebuild[IR](
-      Switch(I32(0), NA(ts), FastSeq(NA(ts))),
-      subsetTS("b"),
-      {
-        case (_, Switch(_, default, cases)) =>
-          default.typ == subsetTS("b") &&
-          cases(0).typ == subsetTS("b")
-      },
-    )
+    checkRebuild(Switch(I32(0), NA(ts), FastSeq(NA(ts))), subsetTS("b")) { r =>
+      r.default.typ == subsetTS("b") &&
+      r.cases(0).typ == subsetTS("b")
+    }
 
-  @Test def testCoalesceRebuild(implicit ctx: ExecuteContext): Unit = {
-    checkRebuild(
-      Coalesce(FastSeq(NA(ts), NA(ts))),
-      subsetTS("b"),
-      (_: BaseIR, r: BaseIR) =>
-        r.children.forall(_.typ == subsetTS("b")),
+  @Test def testCoalesceRebuild(implicit ctx: ExecuteContext): Unit =
+    checkRebuild(Coalesce(FastSeq(NA(ts), NA(ts))), subsetTS("b"))(r =>
+      r.values.forall(_.typ == subsetTS("b"))
     )
-  }
-
-  @Test def testLetRebuild(implicit ctx: ExecuteContext): Unit = {
-    checkRebuild(
-      bindIR(NA(ts))(x => x),
-      subsetTS("b"),
-      (_: BaseIR, r: BaseIR) => {
-        val ir = r.asInstanceOf[Block]
-        ir.bindings.head.value.typ == subsetTS("b")
-      },
-    )
-  }
 
   @Test def testAggLetRebuild(implicit ctx: ExecuteContext): Unit = {
     checkRebuild(
       aggBindIR(NA(ref.typ))(foo => ApplyAggOp(Collect())(SelectFields(foo, IndexedSeq("a")))),
       TArray(subsetTS("a")),
-      (_: BaseIR, r: BaseIR) =>
-        r match {
-          case Block(Seq(Binding(_, value, Scope.AGG)), _) =>
-            value.typ == subsetTS("a")
-        },
       BindingEnv.empty.createAgg,
-    )
-  }
-
-  @Test def testMakeArrayRebuild(implicit ctx: ExecuteContext): Unit = {
-    checkRebuild(
-      MakeArray(IndexedSeq(NA(ts)), TArray(ts)),
-      TArray(subsetTS("b")),
-      (_: BaseIR, r: BaseIR) => {
-        val ir = r.asInstanceOf[MakeArray]
-        ir.args.head.typ == subsetTS("b")
-      },
-    )
-  }
-
-  @Test def testStreamTakeRebuild(implicit ctx: ExecuteContext): Unit = {
-    checkRebuild(
-      StreamTake(MakeStream(IndexedSeq(NA(ts)), TStream(ts)), I32(2)),
-      TStream(subsetTS("b")),
-      (_: BaseIR, r: BaseIR) => {
-        val ir = r.asInstanceOf[StreamTake]
-        ir.a.typ == TStream(subsetTS("b"))
-      },
-    )
-  }
-
-  @Test def testStreamDropRebuild(implicit ctx: ExecuteContext): Unit = {
-    checkRebuild(
-      StreamDrop(MakeStream(IndexedSeq(NA(ts)), TStream(ts)), I32(2)),
-      TStream(subsetTS("b")),
-      (_: BaseIR, r: BaseIR) => {
-        val ir = r.asInstanceOf[StreamDrop]
-        ir.a.typ == TStream(subsetTS("b"))
-      },
-    )
-  }
-
-  @Test def testStreamMapRebuild(implicit ctx: ExecuteContext): Unit = {
-    checkRebuild(
-      mapIR(MakeStream(IndexedSeq(NA(ts)), TStream(ts)))(x => x),
-      TStream(subsetTS("b")),
-      (_: BaseIR, r: BaseIR) => {
-        val ir = r.asInstanceOf[StreamMap]
-        ir.a.typ == TStream(subsetTS("b"))
-      },
-    )
-  }
-
-  @Test def testStreamGroupedRebuild(implicit ctx: ExecuteContext): Unit = {
-    checkRebuild(
-      StreamGrouped(MakeStream(IndexedSeq(NA(ts)), TStream(ts)), I32(2)),
-      TStream(TStream(subsetTS("b"))),
-      (_: BaseIR, r: BaseIR) => {
-        val ir = r.asInstanceOf[StreamGrouped]
-        ir.a.typ == TStream(subsetTS("b"))
-      },
-    )
-  }
-
-  @Test def testStreamGroupByKeyRebuild(implicit ctx: ExecuteContext): Unit = {
-    checkRebuild(
-      StreamGroupByKey(MakeStream(IndexedSeq(NA(ts)), TStream(ts)), FastSeq("a"), false),
-      TStream(TStream(subsetTS("b"))),
-      (_: BaseIR, r: BaseIR) => {
-        val ir = r.asInstanceOf[StreamGroupByKey]
-        ir.a.typ == TStream(subsetTS("a", "b"))
-      },
-    )
+    ) { case Block(Seq(Binding(_, value, Scope.AGG)), _) =>
+      value.typ == subsetTS("a")
+    }
   }
 
   @Test def testStreamMergeRebuild(implicit ctx: ExecuteContext): Unit = {
@@ -1783,8 +1654,7 @@ class PruneSuite {
         FastSeq("a"),
       ),
       TStream(subsetTS("b")),
-      (_: BaseIR, r: BaseIR) => r.typ == TStream(subsetTS("a", "b")),
-    )
+    )(r => r.typ == TStream(subsetTS("a", "b")))
   }
 
   @Test def testStreamZipRebuild(implicit ctx: ExecuteContext): Unit = {
@@ -1808,9 +1678,8 @@ class PruneSuite {
           )(_ => False())
         },
         TStream(TBoolean),
-        (_: BaseIR, r: BaseIR) => r.asInstanceOf[StreamZip].as.length == 3,
         refEnv,
-      )
+      ) { case r: StreamZip => r.as.length == 3 }
     }
     checkRebuild(
       zipIR(
@@ -1823,75 +1692,43 @@ class PruneSuite {
         )(_ => False())
       },
       TStream(TBoolean),
-      (_: BaseIR, r: BaseIR) => r.asInstanceOf[StreamZip].as.length == 2,
       refEnv,
-    )
+    ) { case r: StreamZip => r.as.length == 2 }
   }
 
-  @Test def testStreamFlatmapRebuild(implicit ctx: ExecuteContext): Unit = {
-    checkRebuild(
-      flatMapIR(MakeStream(NA(ts)))(MakeStream(_)),
-      TStream(subsetTS("b")),
-      (_: BaseIR, r: BaseIR) => {
-        val ir = r.asInstanceOf[StreamFlatMap]
-        ir.a.typ == TStream(subsetTS("b"))
-      },
-    )
-  }
-
-  @Test def testMakeStructRebuild(implicit ctx: ExecuteContext): Unit = {
+  @Test def testMakeStructRebuild(implicit ctx: ExecuteContext): Unit =
     checkRebuild(
       MakeStruct(IndexedSeq("a" -> NA(TInt32), "b" -> NA(TInt64), "c" -> NA(TString))),
       subsetTS("b"),
-      (_: BaseIR, r: BaseIR) =>
-        r == MakeStruct(IndexedSeq("b" -> NA(TInt64))),
-    )
-  }
+    )(r => r == MakeStruct(IndexedSeq("b" -> NA(TInt64))))
 
   @Test def testInsertFieldsRebuild(implicit ctx: ExecuteContext): Unit = {
     checkRebuild(
       InsertFields(NA(TStruct("a" -> TInt32)), IndexedSeq("b" -> NA(TInt64), "c" -> NA(TString))),
       subsetTS("b"),
-      (_: BaseIR, r: BaseIR) => {
-        val ir = r.asInstanceOf[InsertFields]
-        ir.fields == IndexedSeq(
-          "b" -> NA(TInt64)
-        )
-      },
-    )
+    )(r => r.fields == IndexedSeq("b" -> NA(TInt64)))
 
     /* Example needs to have field insertion that overwrites an unrequested field with a different
      * type. */
     val foo = Ref(freshName(), TStruct(("a", TInt32), ("b", TInt32)))
     val insertF = InsertFields(foo, IndexedSeq(("a", I64(8))))
-    checkRebuild[InsertFields](
+    checkRebuild(
       insertF,
       TStruct(("b", TInt32)),
-      (old, rebuilt) =>
-        PruneDeadFields.isSupertype(rebuilt.typ, old.typ),
       BindingEnv.empty.bindEval(foo.name -> foo.typ),
-    )
+    )(rebuilt => PruneDeadFields.isSupertype(rebuilt.typ, insertF.typ))
   }
 
-  @Test def testMakeTupleRebuild(implicit ctx: ExecuteContext): Unit = {
+  @Test def testMakeTupleRebuild(implicit ctx: ExecuteContext): Unit =
     checkRebuild(
       MakeTuple(IndexedSeq(0 -> I32(1), 1 -> F64(1.0), 2 -> NA(TString))),
       TTuple(FastSeq(TupleField(2, TString))),
-      (_: BaseIR, r: BaseIR) =>
-        r == MakeTuple(IndexedSeq(2 -> NA(TString))),
-    )
-  }
+    )(r => r == MakeTuple(IndexedSeq(2 -> NA(TString))))
 
-  @Test def testSelectFieldsRebuild(implicit ctx: ExecuteContext): Unit = {
-    checkRebuild(
-      SelectFields(NA(ts), IndexedSeq("a", "b")),
-      subsetTS("b"),
-      (_: BaseIR, r: BaseIR) => {
-        val ir = r.asInstanceOf[SelectFields]
-        ir.fields == IndexedSeq("b")
-      },
+  @Test def testSelectFieldsRebuild(implicit ctx: ExecuteContext): Unit =
+    checkRebuild(SelectFields(NA(ts), IndexedSeq("a", "b")), subsetTS("b"))(r =>
+      r.fields == IndexedSeq("b")
     )
-  }
 
   @Test def testCastRenameRebuild(implicit ctx: ExecuteContext): Unit = {
     checkRebuild(
@@ -1900,11 +1737,7 @@ class PruneSuite {
         TArray(TStruct("y" -> TInt32, "z" -> TString)),
       ),
       TArray(TStruct("z" -> TString)),
-      (_: BaseIR, r: BaseIR) => {
-        val ir = r.asInstanceOf[CastRename]
-        ir._typ == TArray(TStruct("z" -> TString))
-      },
-    )
+    )(r => r._typ == TArray(TStruct("z" -> TString)))
   }
 
   val ndArrayTS = MakeNDArray(
@@ -1914,38 +1747,17 @@ class PruneSuite {
     ErrorIDs.NO_ERROR,
   )
 
-  @Test def testNDArrayMapRebuild(implicit ctx: ExecuteContext): Unit = {
-    checkRebuild(
-      ndMap(ndArrayTS)(x => x),
-      TNDArray(subsetTS("b"), Nat(1)),
-      (_: BaseIR, r: BaseIR) => {
-        val ir = r.asInstanceOf[NDArrayMap]
-        /* Even though the type I requested wasn't required, NDArrays always have a required element
-         * type. */
-        ir.nd.typ == TNDArray(TStruct(("b", TInt64)), Nat(1))
-      },
-    )
-  }
-
   @Test def testNDArrayMap2Rebuild(implicit ctx: ExecuteContext): Unit = {
-    checkRebuild(
-      ndMap2(ndArrayTS, ndArrayTS)((l, _) => l),
-      TNDArray(subsetTS("b"), Nat(1)),
-      (_: BaseIR, r: BaseIR) => {
-        val ir = r.asInstanceOf[NDArrayMap2]
+    checkRebuild(ndMap2(ndArrayTS, ndArrayTS)((l, _) => l), TNDArray(subsetTS("b"), Nat(1))) {
+      case ir: NDArrayMap2 =>
         ir.l.typ == TNDArray(TStruct(("b", TInt64)), Nat(1)) &&
         ir.r.typ == TNDArray(TStruct.empty, Nat(1))
-      },
-    )
-    checkRebuild(
-      ndMap2(ndArrayTS, ndArrayTS)((l, r) => r),
-      TNDArray(subsetTS("b"), Nat(1)),
-      (_: BaseIR, r: BaseIR) => {
-        val ir = r.asInstanceOf[NDArrayMap2]
+    }
+    checkRebuild(ndMap2(ndArrayTS, ndArrayTS)((_, r) => r), TNDArray(subsetTS("b"), Nat(1))) {
+      case ir: NDArrayMap2 =>
         ir.l.typ == TNDArray(TStruct.empty, Nat(1)) &&
         ir.r.typ == TNDArray(TStruct(("b", TInt64)), Nat(1))
-      },
-    )
+    }
   }
 
   @Test def testCDARebuild(implicit ctx: ExecuteContext): Unit = {
@@ -1960,59 +1772,23 @@ class PruneSuite {
 
     val selectedCtxT = ctxT.typeAfterSelectNames(ArraySeq("a"))
     val selectedGlobT = globT.typeAfterSelectNames(ArraySeq("c"))
-    checkRebuild(
-      x,
-      TArray(TTuple(selectedCtxT, selectedGlobT)),
-      (_: BaseIR, r: BaseIR) => {
-        r isAlphaEquiv cdaIR(
-          NA(TStream(selectedCtxT)),
-          NA(selectedGlobT),
-          "test",
-          NA(TString),
-        )((ctx, glob) => MakeTuple.ordered(FastSeq(ctx, glob)))
-      },
-    )
-  }
-
-  @Test def testTableAggregateRebuild(implicit ctx: ExecuteContext): Unit = {
-    val ta = TableAggregate(tr, ApplyAggOp(PrevNonnull())(tableRefBoolean(tr.typ, "row.2")))
-    checkRebuild(
-      ta,
-      TBoolean,
-      (_: BaseIR, r: BaseIR) => {
-        val ir = r.asInstanceOf[TableAggregate]
-        ir.child.typ == subsetTable(tr.typ, "row.2")
-      },
-    )
+    checkRebuild(x, TArray(TTuple(selectedCtxT, selectedGlobT))) { r =>
+      r isAlphaEquiv cdaIR(
+        NA(TStream(selectedCtxT)),
+        NA(selectedGlobT),
+        "test",
+        NA(TString),
+      )((ctx, glob) => MakeTuple.ordered(FastSeq(ctx, glob)))
+    }
   }
 
   @Test def testTableCollectRebuild(implicit ctx: ExecuteContext): Unit = {
     val tc = TableCollect(TableKeyBy(tab, FastSeq()))
-    checkRebuild(
-      tc,
-      TStruct("global" -> TStruct("g1" -> TInt32)),
-      (_: BaseIR, r: BaseIR) =>
-        r.asInstanceOf[MakeStruct].fields.head._2.isInstanceOf[TableGetGlobals],
-    )
+    checkRebuild[IR](tc, TStruct("global" -> TStruct("g1" -> TInt32))) {
+      case r: MakeStruct => r.fields.head._2.isInstanceOf[TableGetGlobals]
+    }
 
-    checkRebuild(
-      tc,
-      TStruct.empty,
-      (_: BaseIR, r: BaseIR) =>
-        r == MakeStruct(IndexedSeq()),
-    )
-  }
-
-  @Test def testMatrixAggregateRebuild(implicit ctx: ExecuteContext): Unit = {
-    val ma = MatrixAggregate(mr, ApplyAggOp(Collect())(matrixRefBoolean(mr.typ, "va.r2")))
-    checkRebuild(
-      ma,
-      TBoolean,
-      (_: BaseIR, r: BaseIR) => {
-        val ir = r.asInstanceOf[MatrixAggregate]
-        ir.child.typ == subsetMatrixTable(mr.typ, "va.r2")
-      },
-    )
+    checkRebuild[IR](tc, TStruct.empty)(r => r == MakeStruct(IndexedSeq()))
   }
 
   @Test def testIfUnification(implicit ctx: ExecuteContext): Unit = {
@@ -2061,97 +1837,28 @@ class PruneSuite {
          | subtype:   ${t2.toPrettyString(true)}""".stripMargin,
     )
 
-  @Test def testApplyScanOp(implicit ctx: ExecuteContext): Unit = {
+  def testApplyAggOrScanOpRebuild() = FastSeq(false, true)
+
+  @ParameterizedTest
+  def testApplyAggOrScanOpRebuild(isScan: Boolean)(implicit ctx: ExecuteContext): Unit = {
     val x = Ref(freshName(), TInt32)
     val y = Ref(freshName(), TInt32)
-    val env = BindingEnv.empty.createScan.bindScan(x.name -> x.typ, y.name -> y.typ)
+    val env =
+      if (isScan) BindingEnv.empty.createScan.bindScan(x.name -> x.typ, y.name -> y.typ)
+      else BindingEnv.empty.createAgg.bindAgg(x.name -> x.typ, y.name -> y.typ)
 
-    val collectScan = ApplyScanOp(Collect())(MakeStruct(FastSeq(("x", x), ("y", y))))
-    checkRebuild(
-      collectScan,
-      TArray(TStruct("y" -> TInt32)),
-      (_: BaseIR, reb: BaseIR) => reb.typ == TArray(TStruct("y" -> TInt32)),
-      env,
-    )
+    def applyOp(op: AggOp, initOpArgs: IR*)(seqOpArgs: IR*): IR =
+      if (isScan) ApplyScanOp(op, initOpArgs: _*)(seqOpArgs: _*)
+      else ApplyAggOp(op, initOpArgs: _*)(seqOpArgs: _*)
 
-    val takeScan = ApplyScanOp(Take(), I32(1))(MakeStruct(FastSeq(("x", x), ("y", y))))
-    checkRebuild(
-      takeScan,
-      TArray(TStruct("y" -> TInt32)),
-      (_: BaseIR, reb: BaseIR) => reb.typ == TArray(TStruct("y" -> TInt32)),
-      env,
-    )
+    def xy: IR = makestruct("x" -> x, "y" -> y)
+    val justY = TStruct("y" -> TInt32)
 
-    val prevnn = ApplyScanOp(PrevNonnull())(MakeStruct(FastSeq(("x", x), ("y", y))))
-    checkRebuild(
-      prevnn,
-      TStruct("y" -> TInt32),
-      (_: BaseIR, reb: BaseIR) => reb.typ == TStruct("y" -> TInt32),
-      env,
-    )
-
-    val takeByScan = ApplyScanOp(TakeBy(), I32(1))(
-      MakeStruct(FastSeq(("x", x), ("y", y))),
-      MakeStruct(FastSeq(("x", x), ("y", y))),
-    )
-    checkRebuild(
-      takeByScan,
-      TArray(TStruct("y" -> TInt32)),
-      { (_: BaseIR, reb: BaseIR) =>
-        val s = reb.asInstanceOf[ApplyScanOp]
-        s.seqOpArgs == FastSeq(
-          MakeStruct(FastSeq(("y", y))),
-          MakeStruct(FastSeq(("x", x), ("y", y))),
-        )
-      },
-      env,
-    )
-  }
-
-  @Test def testApplyAggOp(implicit ctx: ExecuteContext): Unit = {
-    val x = Ref(freshName(), TInt32)
-    val y = Ref(freshName(), TInt32)
-    val env = BindingEnv.empty.createAgg.bindAgg(x.name -> x.typ, y.name -> y.typ)
-
-    val collectAgg = ApplyAggOp(Collect())(MakeStruct(FastSeq(("x", x), ("y", y))))
-    checkRebuild(
-      collectAgg,
-      TArray(TStruct("y" -> TInt32)),
-      (_: BaseIR, reb: BaseIR) => reb.typ == TArray(TStruct("y" -> TInt32)),
-      env,
-    )
-
-    val takeAgg = ApplyAggOp(Take(), I32(1))(MakeStruct(FastSeq(("x", x), ("y", y))))
-    checkRebuild(
-      takeAgg,
-      TArray(TStruct("y" -> TInt32)),
-      (_: BaseIR, reb: BaseIR) => reb.typ == TArray(TStruct("y" -> TInt32)),
-      env,
-    )
-
-    val prevnn = ApplyAggOp(PrevNonnull())(MakeStruct(FastSeq(("x", x), ("y", y))))
-    checkRebuild(
-      prevnn,
-      TStruct("y" -> TInt32),
-      (_: BaseIR, reb: BaseIR) => reb.typ == TStruct("y" -> TInt32),
-      env,
-    )
-
-    val takeByAgg = ApplyAggOp(TakeBy(), I32(1))(
-      MakeStruct(FastSeq(("x", x), ("y", y))),
-      MakeStruct(FastSeq(("x", x), ("y", y))),
-    )
-    checkRebuild(
-      takeByAgg,
-      TArray(TStruct("y" -> TInt32)),
-      { (_: BaseIR, reb: BaseIR) =>
-        val a = reb.asInstanceOf[ApplyAggOp]
-        a.seqOpArgs == FastSeq(
-          MakeStruct(FastSeq(("y", y))),
-          MakeStruct(FastSeq(("x", x), ("y", y))),
-        )
-      },
-      env,
+    checkRebuild(applyOp(Collect())(xy), TArray(justY), env)(_.typ == TArray(justY))
+    checkRebuild(applyOp(Take(), I32(1))(xy), TArray(justY), env)(_.typ == TArray(justY))
+    checkRebuild(applyOp(PrevNonnull())(xy), justY, env)(_.typ == justY)
+    checkRebuild(applyOp(TakeBy(), I32(1))(xy, xy), TArray(justY), env)(
+      _.children.drop(1).toSeq == FastSeq(makestruct("y" -> y), xy)
     )
   }
 
@@ -2164,7 +1871,7 @@ class PruneSuite {
         MakeStruct(FastSeq("c" -> GetField(elt, "a"), "d" -> GetField(acc, "c")))
     } { case Seq(acc) => acc }
 
-    def checker(original: IR, rebuilt: IR): Boolean = {
+    def checker(rebuilt: IR): Boolean = {
       val r = rebuilt.asInstanceOf[StreamFold2]
       r.accum(0)._2.typ == r.typ
       // FIXME: This test was intended to be as below, but a typo prevented it
@@ -2175,6 +1882,6 @@ class PruneSuite {
 //      r.accum(0)._2.typ == r.typ
     }
 
-    checkRebuild(ir0, TStruct("c" -> TInt32), checker)
+    checkRebuild(ir0, TStruct("c" -> TInt32))(checker)
   }
 }
