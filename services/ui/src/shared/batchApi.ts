@@ -37,21 +37,125 @@ export interface BatchListPage {
   last_batch_id?: number;
 }
 
-export interface BatchJob {
-  batch_id: number;
-  job_id: number;
-  name: string | null;
-  state: string;
-  exit_code?: number | null;
-  duration?: number | null;
-  cost: number;
-  always_run: boolean;
+export type JobState = 'Pending' | 'Ready' | 'Creating' | 'Running' | 'Success' | 'Failed' | 'Error' | 'Cancelled';
+
+export const TERMINAL_JOB_STATES: readonly JobState[] = ['Success', 'Failed', 'Error', 'Cancelled'];
+
+export type JobListInclude =
+  | 'start_time'
+  | 'end_time'
+  | 'latest_attempt_duration'
+  | 'exit_code'
+  | 'attempts'
+  | 'attempts.cost_per_hour'
+  | 'parent_ids'
+  | 'cost'
+  | 'total_jobs';
+
+export interface JobListAttempt {
+  attempt_id: string;
+  instance_name: string | null;
+  start_time: number | null;
+  end_time: number | null;
+  reason: string | null;
+  cost_per_hour: number | null;
 }
 
-export interface BatchJobsPage {
-  jobs: BatchJob[];
-  last_job_id?: number;
+// /job-list never omits a key: anything not requested via `include` is null. Times are ms since
+// the epoch, durations ms, cost US dollars (null for a job that never ran).
+export interface JobListEntry {
+  job_id: number;
+  job_group_id: number;
+  name: string | null;
+  state: JobState;
+  start_time: number | null;
+  end_time: number | null;
+  latest_attempt_duration: number | null;
+  exit_code: number | null;
+  cost: number | null;
+  attempts: JobListAttempt[] | null;
+  parent_ids: number[] | null;
+  parent_ids_truncated: boolean | null;
 }
+
+export type ScanDirection = 'forward' | 'backward';
+
+// Send these back as-is to page; the server does the ±1.
+export interface JobListPageLink {
+  scan_start_job_id: number;
+  scan_direction: ScanDirection;
+}
+
+export interface ScanRange {
+  min: number | null;
+  max: number | null;
+  stable_below_job_id: number;
+}
+
+export interface JobListPagination {
+  first_job_id: number | null;
+  last_job_id: number | null;
+  next_page: JobListPageLink | null;
+  previous_page: JobListPageLink | null;
+  page_end_reason: 'limit' | 'scan_size' | 'parent_edges' | 'boundary' | null;
+  scan_range: ScanRange;
+  total_jobs: number | null;
+}
+
+export interface JobListResponse {
+  jobs: JobListEntry[];
+  include: JobListInclude[];
+  pagination: JobListPagination;
+}
+
+export type JobListFilterValue = string | number | (string | number)[];
+
+export interface JobListFilterLeaf {
+  field: string;
+  op: string;
+  value?: JobListFilterValue;
+  key?: string;
+}
+
+export type JobListFilter = JobListFilterLeaf | { and: JobListFilter[] } | { or: JobListFilter[] };
+
+export interface JobListParams {
+  // Defaults to the root group. The API's own default for `recursive` is false, so it's required here.
+  jobGroupIds?: number[];
+  recursive: boolean;
+  filter?: JobListFilter | null;
+  include?: JobListInclude[];
+  scanStartJobId?: number;
+  scanDirection?: ScanDirection;
+  limit?: number;
+  maxScanSize?: number;
+}
+
+export function jobListSearchParams(params: JobListParams): URLSearchParams {
+  const search = new URLSearchParams();
+  search.set('job_group_ids', (params.jobGroupIds ?? [0]).join(','));
+  search.set('recursive', String(params.recursive));
+  if (params.filter != null) search.set('filter', JSON.stringify(params.filter));
+  if (params.include != null && params.include.length > 0) search.set('include', params.include.join(','));
+  if (params.scanStartJobId != null) search.set('scan_start_job_id', String(params.scanStartJobId));
+  if (params.scanDirection != null) search.set('scan_direction', params.scanDirection);
+  if (params.limit != null) search.set('limit', String(params.limit));
+  if (params.maxScanSize != null) search.set('max_scan_size', String(params.maxScanSize));
+  return search;
+}
+
+// Query keys. /job-list entries share the ['jobList', batchId] prefix so a page can invalidate
+// all of them at once; fetch-everything blocks live under their own root so that doesn't
+// refetch frozen blocks.
+export const batchQueryKeys = {
+  batch: (batchId: number | string) => ['batch', String(batchId)] as const,
+  billingProject: (billingProject: string) => ['billingProject', billingProject] as const,
+  jobListPrefix: (batchId: number | string) => ['jobList', String(batchId)] as const,
+  jobList: (batchId: number | string, params: JobListParams) => ['jobList', String(batchId), params] as const,
+  jobListBlockPrefix: (batchId: number | string) => ['jobListBlock', String(batchId)] as const,
+  jobListBlock: (batchId: number | string, params: JobListParams, blockStart: number | 'range') =>
+    ['jobListBlock', String(batchId), params, blockStart] as const,
+};
 
 export interface BillingProjectInfo {
   billing_project: string;
@@ -74,15 +178,11 @@ export function createHailApi(basePath: string) {
     getBatch: (batchId: string) =>
       hailApiFetch<Batch>(`${basePath}/api/v1alpha/batches/${batchId}`),
 
-    getBatchJobs: (batchId: string, params: { q?: string; lastJobId?: number }) => {
-      const search = new URLSearchParams();
-      if (params.q) search.set('q', params.q);
-      if (params.lastJobId != null) search.set('last_job_id', String(params.lastJobId));
-      // Otherwise jobs nested in child job groups (e.g. CI's per-shard test groups) are omitted.
-      search.set('recursive', 'true');
-      const qs = search.toString();
-      return hailApiFetch<BatchJobsPage>(`${basePath}/api/v2alpha/batches/${batchId}/jobs?${qs}`);
-    },
+    getJobList: (batchId: number | string, params: JobListParams, signal?: AbortSignal) =>
+      hailApiFetch<JobListResponse>(
+        `${basePath}/api/v2alpha/batches/${batchId}/job-list?${jobListSearchParams(params).toString()}`,
+        { signal },
+      ),
 
     getBillingProject: (billingProject: string) =>
       hailApiFetch<BillingProjectInfo>(`${basePath}/api/v1alpha/billing_projects/${encodeURIComponent(billingProject)}`),

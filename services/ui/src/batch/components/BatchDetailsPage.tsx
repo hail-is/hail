@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { Batch, BatchJob } from '../../shared/batchApi';
+import type { Batch, JobListEntry, JobState } from '../../shared/batchApi';
 import { StateIcon, BatchStateIcon } from './StateIcon';
 import { CollapsibleItem } from './CollapsibleItem';
 import { CostDisplay } from './CostDisplay';
@@ -7,8 +7,10 @@ import { BatchActionDialog, type BatchAction } from './BatchActionDialog';
 import { AutoRefreshBar } from '../../shared/AutoRefreshBar';
 import { SpinnerIcon } from '../../shared/SpinnerIcon';
 import { formatDuration, formatTimestamp } from '../../shared/timeUtils';
+import { useNow } from '../../shared/useNow';
 import { QueryBuilder } from '../../shared/QueryBuilder';
-import { jobQueryFields } from '../../shared/queryFields';
+import { JOB_LIST_STATES, jobListQueryFields } from '../../shared/queryFields';
+import { jobListFilterText } from '../../shared/querySyntax';
 import { useBatchDetails } from '../hooks/useBatchDetails';
 import { disableReactUi } from '../../shared/reactUiCookie';
 
@@ -70,46 +72,82 @@ function StatusCountRow({ label, count, onFilter, onExclude }: {
   );
 }
 
-function JobStatusTable({ batch, onSearch }: { batch: Batch; onSearch: (_q: string) => void }): JSX.Element {
+// A filter for jobs in `states`, or (exclude) in every other state. /job-list has no `not in`,
+// so an exclusion of several states is an `in` over the rest.
+function stateFilter(states: readonly JobState[], exclude: boolean): string {
+  if (states.length === 1) {
+    return jobListFilterText({ and: [{ field: 'state', op: exclude ? '!=' : '=', value: states[0] }] });
+  }
+  const value = exclude ? JOB_LIST_STATES.filter((s) => !states.includes(s)) : [...states];
+  return jobListFilterText({ and: [{ field: 'state', op: 'in', value }] });
+}
+
+const INCOMPLETE_STATES: readonly JobState[] = ['Pending', 'Ready', 'Creating', 'Running'];
+const BAD_STATES: readonly JobState[] = ['Failed', 'Error'];
+
+function JobStatusTable({ batch, onSearch }: { batch: Batch; onSearch: (_filter: string) => void }): JSX.Element {
   const incomplete = batch.n_jobs - batch.n_completed;
+  const row = (label: string, count: number, states: readonly JobState[]) => (
+    <StatusCountRow
+      label={label}
+      count={count}
+      onFilter={() => { onSearch(stateFilter(states, false)); }}
+      onExclude={() => { onSearch(stateFilter(states, true)); }}
+    />
+  );
   return (
     <table className="text-xs w-full">
       <tbody className="divide-y">
-        <StatusCountRow
-          label="Incomplete (Blocked, Queued or Running)"
-          count={incomplete}
-          onFilter={() => { onSearch('state != success\nstate != bad\nstate != cancelled'); }}
-          onExclude={() => { onSearch('state != pending\nstate != ready\nstate != creating\nstate != running'); }}
-        />
-        <StatusCountRow
-          label="Succeeded"
-          count={batch.n_succeeded}
-          onFilter={() => { onSearch('state = success'); }}
-          onExclude={() => { onSearch('state != success'); }}
-        />
-        <StatusCountRow
-          label="Failure or error"
-          count={batch.n_failed}
-          onFilter={() => { onSearch('state = bad'); }}
-          onExclude={() => { onSearch('state != bad'); }}
-        />
-        <StatusCountRow
-          label="Cancelled"
-          count={batch.n_cancelled}
-          onFilter={() => { onSearch('state = cancelled'); }}
-          onExclude={() => { onSearch('state != cancelled'); }}
-        />
+        {row('Incomplete (Blocked, Queued or Running)', incomplete, INCOMPLETE_STATES)}
+        {row('Succeeded', batch.n_succeeded, ['Success'])}
+        {row('Failure or error', batch.n_failed, BAD_STATES)}
+        {row('Cancelled', batch.n_cancelled, ['Cancelled'])}
       </tbody>
     </table>
   );
 }
 
-function JobRow({ basePath, job }: { basePath: string; job: BatchJob }): JSX.Element {
+// The whole job, retries included: earliest attempt start to latest attempt end. The API only
+// returns end_time once the job is finished.
+function wallClockMs(job: JobListEntry): number | null {
+  return job.start_time != null && job.end_time != null ? job.end_time - job.start_time : null;
+}
+
+// A running job's time since its first attempt started, counting up, next to the spinner.
+function ElapsedSoFar({ startMs }: { startMs: number }): JSX.Element {
+  const now = useNow(1000);
+  return (
+    <span className="inline-flex items-center gap-1">
+      {formatDuration(Math.max(0, now - startMs))}
+      <SpinnerIcon className="text-zinc-400" />
+    </span>
+  );
+}
+
+function TotalDurationCell({ job }: { job: JobListEntry }): JSX.Element {
+  const total = wallClockMs(job);
+  if (total == null && job.state === 'Running' && job.start_time != null) {
+    return <td className="hidden lg:table-cell font-light"><ElapsedSoFar startMs={job.start_time} /></td>;
+  }
+  return <DurationCell ms={total} running={job.state === 'Running'} />;
+}
+
+function DurationCell({ ms, running }: { ms: number | null; running: boolean }): JSX.Element {
+  return (
+    <td className="hidden lg:table-cell font-light">
+      {ms != null
+        ? formatDuration(ms)
+        : running ? <SpinnerIcon className="text-zinc-400" /> : <span className="text-zinc-400">--</span>}
+    </td>
+  );
+}
+
+function JobRow({ basePath, batchId, job }: { basePath: string; batchId: string; job: JobListEntry }): JSX.Element {
   return (
     <tr className="border border-collapse hover:bg-slate-100">
       <td className="font-light pl-4 w-20">
         <a
-          href={`${basePath}/batches/${job.batch_id}/jobs/${job.job_id}`}
+          href={`${basePath}/batches/${batchId}/jobs/${job.job_id}`}
           className="hover:text-sky-600 hover:underline underline-offset-2"
         >
           {job.job_id}
@@ -118,7 +156,7 @@ function JobRow({ basePath, job }: { basePath: string; job: BatchJob }): JSX.Ele
       <td className="py-1 block overflow-x-auto">
         <div className="flex flex-col space-x-0 md:space-x-2 md:flex-row md:flex-wrap items-start md:items-center">
           <a
-            href={`${basePath}/batches/${job.batch_id}/jobs/${job.job_id}`}
+            href={`${basePath}/batches/${batchId}/jobs/${job.job_id}`}
             className={`hover:text-sky-600 hover:underline underline-offset-2 ${job.name ? '' : 'text-zinc-400 italic'}`}
           >
             {job.name ?? 'no name'}
@@ -131,12 +169,11 @@ function JobRow({ basePath, job }: { basePath: string; job: BatchJob }): JSX.Ele
       <td className="hidden lg:table-cell font-light">
         {job.exit_code ?? (job.state === 'Running' ? <SpinnerIcon className="text-zinc-400" /> : <span className="text-zinc-400">--</span>)}
       </td>
-      <td className="hidden lg:table-cell font-light">
-        {job.duration != null
-          ? formatDuration(job.duration)
-          : job.state === 'Running' ? <SpinnerIcon className="text-zinc-400" /> : <span className="text-zinc-400">--</span>}
+      <TotalDurationCell job={job} />
+      <DurationCell ms={job.latest_attempt_duration} running={job.state === 'Running'} />
+      <td className="hidden md:table-cell font-light">
+        {job.cost != null ? <CostDisplay cost={job.cost} /> : <span className="text-zinc-400">--</span>}
       </td>
-      <td className="hidden md:table-cell font-light"><CostDisplay cost={job.cost} /></td>
     </tr>
   );
 }
@@ -154,9 +191,13 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
     refreshIntervalMs,
     batchRefreshing,
     jobsLoading,
-    q,
+    jobsError,
+    totalJobs,
+    filterSyntax,
+    filter,
     hasPreviousPage,
-    lastJobId,
+    hasNextPage,
+    scannedRange,
     setSearch,
     goToNextPage,
     goToPreviousPage,
@@ -341,10 +382,10 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
         </div>
 
         <div className="flex flex-col w-full lg:basis-3/5">
-          <QueryBuilder fields={jobQueryFields} q={q} onSearch={setSearch} onDirtyChange={setQueryDirty} />
+          <QueryBuilder fields={jobListQueryFields} syntax={filterSyntax} q={filter} onSearch={setSearch} onDirtyChange={setQueryDirty} />
 
-          {error && jobs == null ? (
-            <div className="mt-4 text-red-600">Error loading jobs: {error}</div>
+          {jobsError && jobs == null ? (
+            <div className="mt-4 text-red-600">Error loading jobs: {jobsError}</div>
           ) : (
             <div className={`relative flex flex-col mt-4 transition-opacity ${jobsLoading || queryDirty ? 'opacity-50' : ''}`}>
               {jobsLoading && (
@@ -355,21 +396,51 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
               <table className="table-auto w-full" id="batch">
                 <thead>
                   <tr>
-                    <th className="h-12 bg-slate-200 font-light text-md text-left px-4 rounded-tl">ID</th>
-                    <th className="h-12 bg-slate-200 font-light text-md text-left rounded-tr md:rounded-tr-none">Name</th>
-                    <th className="h-12 bg-slate-200 font-light text-md text-left hidden lg:table-cell">Exit Code</th>
-                    <th className="h-12 bg-slate-200 font-light text-md text-left hidden lg:table-cell">Duration</th>
-                    <th className="h-12 bg-slate-200 font-light text-md text-left hidden md:table-cell rounded-tr">Cost</th>
+                    <th rowSpan={2} className="h-12 bg-slate-200 font-light text-md text-left px-4 rounded-tl">ID</th>
+                    <th rowSpan={2} className="h-12 bg-slate-200 font-light text-md text-left rounded-tr md:rounded-tr-none">Name</th>
+                    <th rowSpan={2} className="h-12 bg-slate-200 font-light text-md text-left hidden lg:table-cell">Exit Code</th>
+                    <th colSpan={2} className="pt-2 bg-slate-200 font-light text-md text-left hidden lg:table-cell">Duration</th>
+                    <th rowSpan={2} className="h-12 bg-slate-200 font-light text-md text-left hidden md:table-cell rounded-tr">Cost</th>
+                  </tr>
+                  <tr>
+                    <th
+                      className="pb-2 pr-4 bg-slate-200 font-light text-xs text-zinc-500 text-left hidden lg:table-cell"
+                      title="Wall-clock time of the whole job, including retries"
+                    >
+                      Total
+                    </th>
+                    <th
+                      className="pb-2 pr-4 bg-slate-200 font-light text-xs text-zinc-500 text-left hidden lg:table-cell"
+                      title="Run time of the latest attempt"
+                    >
+                      Last attempt
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="border border-collapse border-slate-50">
-                  {(jobs ?? []).map((job) => <JobRow key={job.job_id} basePath={basePath} job={job} />)}
+                  {(jobs ?? []).map((job) => <JobRow key={job.job_id} basePath={basePath} batchId={batchId} job={job} />)}
                 </tbody>
               </table>
             </div>
           )}
 
-          <div className="pt-2 flex w-full justify-end gap-2">
+          {jobs != null && !jobsLoading && (scannedRange ? (
+            <div className="py-4 text-center text-sm text-zinc-500">
+              {jobs.length === 0 ? 'No matches' : `${jobs.length} ${jobs.length === 1 ? 'match' : 'matches'}`}
+              {' '}between job IDs {scannedRange.from.toLocaleString()} and {scannedRange.to.toLocaleString()}.
+              {scannedRange.direction === 'forward' && hasNextPage && ' Next page continues the search.'}
+              {scannedRange.direction === 'backward' && hasPreviousPage && ' Previous page continues the search.'}
+            </div>
+          ) : jobs.length === 0 && (
+            <div className="py-4 text-center text-sm text-zinc-500">No jobs on this page.</div>
+          ))}
+
+          <div className="pt-2 flex w-full justify-end items-center gap-2">
+            {totalJobs != null && (
+              <span className="mr-auto text-sm text-zinc-500">
+                {totalJobs.toLocaleString()} {filter ? 'matching ' : ''}{totalJobs === 1 ? 'job' : 'jobs'}
+              </span>
+            )}
             {hasPreviousPage && (
               <button
                 type="button"
@@ -380,7 +451,7 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
                 Previous page
               </button>
             )}
-            {lastJobId != null && (
+            {hasNextPage && (
               <button
                 type="button"
                 onClick={goToNextPage}

@@ -377,31 +377,31 @@ services/ui/node_modules/.package-lock.json: services/ui/package.json services/u
 
 .PHONY: ui-js-watch
 ui-js-watch: services/ui/node_modules/.package-lock.json
-	cd services/ui && npx esbuild src/ci/flaky_tests.tsx --bundle --jsx=automatic --format=esm --outfile=../../ci/ci/static/compiled-js/flaky_tests.js --minify --watch=forever
+	cd services/ui && npx esbuild src/ci/flaky_tests.tsx --bundle --jsx=automatic --format=esm --outfile=../../ci/ci/static/compiled-js/flaky_tests.js --minify --define:HAIL_UI_DEV=true --watch=forever
 
 .PHONY: ui-js-watch-pr
 ui-js-watch-pr: services/ui/node_modules/.package-lock.json
-	cd services/ui && npx esbuild src/ci/pr.tsx --bundle --jsx=automatic --format=esm --outfile=../../ci/ci/static/compiled-js/pr.js --minify --watch=forever
+	cd services/ui && npx esbuild src/ci/pr.tsx --bundle --jsx=automatic --format=esm --outfile=../../ci/ci/static/compiled-js/pr.js --minify --define:HAIL_UI_DEV=true --watch=forever
 
 .PHONY: ui-js-watch-batch
 ui-js-watch-batch: services/ui/node_modules/.package-lock.json
-	cd services/ui && npx esbuild src/batch/job.tsx src/batch/batch.tsx src/batch/batches.tsx --bundle --jsx=automatic --format=esm --outdir=../../batch/batch/front_end/static/compiled-js --minify --watch=forever
+	cd services/ui && npx esbuild src/batch/job.tsx src/batch/batch.tsx src/batch/batches.tsx --bundle --jsx=automatic --format=esm --outdir=../../batch/batch/front_end/static/compiled-js --minify --define:HAIL_UI_DEV=true --watch=forever
 
 .PHONY: ui-js-watch-batch-driver
 ui-js-watch-batch-driver: services/ui/node_modules/.package-lock.json
-	cd services/ui && npx esbuild src/batch_driver/index.tsx --bundle --jsx=automatic --format=esm --outfile=../../batch/batch/driver/static/compiled-js/index.js --minify --watch=forever
+	cd services/ui && npx esbuild src/batch_driver/index.tsx --bundle --jsx=automatic --format=esm --outfile=../../batch/batch/driver/static/compiled-js/index.js --minify --define:HAIL_UI_DEV=true --watch=forever
 
 .PHONY: ui-js-watch-monitoring
 ui-js-watch-monitoring: services/ui/node_modules/.package-lock.json
-	cd services/ui && npx esbuild src/monitoring/index.tsx --bundle --jsx=automatic --format=esm --outfile=../../monitoring/monitoring/static/compiled-js/index.js --minify --watch=forever
+	cd services/ui && npx esbuild src/monitoring/index.tsx --bundle --jsx=automatic --format=esm --outfile=../../monitoring/monitoring/static/compiled-js/index.js --minify --define:HAIL_UI_DEV=true --watch=forever
 
 .PHONY: ui-js-watch-auth
 ui-js-watch-auth: services/ui/node_modules/.package-lock.json
-	cd services/ui && npx esbuild src/auth/index.tsx --bundle --jsx=automatic --format=esm --outfile=../../auth/auth/static/compiled-js/index.js --minify --watch=forever
+	cd services/ui && npx esbuild src/auth/index.tsx --bundle --jsx=automatic --format=esm --outfile=../../auth/auth/static/compiled-js/index.js --minify --define:HAIL_UI_DEV=true --watch=forever
 
 .PHONY: ui-js-watch-swagger
 ui-js-watch-swagger: services/ui/node_modules/.package-lock.json
-	cd services/ui && npx esbuild src/shared/swagger.tsx --bundle --jsx=automatic --format=esm --outdir=dist/shared --minify --watch=forever
+	cd services/ui && npx esbuild src/shared/swagger.tsx --bundle --jsx=automatic --format=esm --outdir=dist/shared --minify --define:HAIL_UI_DEV=true --watch=forever
 
 .PHONY: check-devserver-deps
 check-devserver-deps:

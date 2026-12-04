@@ -1,3 +1,18 @@
+// A non-OK response. Carries the status (so the query client can skip retrying 4xx) and any
+// Retry-After the server sent (the batch front end sends one with its 503s).
+export class HailApiError extends Error {
+  constructor(message: string, readonly status: number, readonly retryAfterMs: number | null) {
+    super(message);
+    this.name = 'HailApiError';
+  }
+}
+
+function parseRetryAfterMs(header: string | null): number | null {
+  if (header == null) return null;
+  const secs = Number(header);
+  return Number.isFinite(secs) && secs >= 0 ? secs * 1000 : null;
+}
+
 // Sends a request to a Hail service API endpoint, attaching the CSRF token (read from the
 // <meta name="csrf"> tag every rendered page carries) for any request that isn't GET/HEAD —
 // the server only enforces it for mutating methods, but it's harmless to have this check the
@@ -15,7 +30,11 @@ async function hailFetch(url: string, init?: RequestInit): Promise<Response> {
   const resp = await fetch(url, { credentials: 'include', ...init, headers });
   if (!resp.ok) {
     const text = await resp.text().catch(() => '');
-    throw new Error(`${method} ${url} failed (HTTP ${resp.status})${text ? `: ${text}` : ''}`);
+    throw new HailApiError(
+      `${method} ${url} failed (HTTP ${resp.status})${text ? `: ${text}` : ''}`,
+      resp.status,
+      parseRetryAfterMs(resp.headers.get('Retry-After')),
+    );
   }
   return resp;
 }

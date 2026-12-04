@@ -1,5 +1,6 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useMemo, useState, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
+import { useQuery } from '@tanstack/react-query';
 import { hailApiFetch as apiFetch, hailApiFetchVoid as apiFetchVoid } from '../shared/hailApiFetch';
 import { hasPermission } from '../shared/authUtils';
 import { SegmentedBar, Segment } from '../shared/SegmentedBar';
@@ -8,17 +9,13 @@ import { BatchStateIcon } from '../shared/BatchStateIcon';
 import { useTip, FloatingTip } from '../shared/useTip';
 import { AutoRefreshBar } from '../shared/AutoRefreshBar';
 import { formatTimestamp } from '../shared/timeUtils';
+import { batchQueryKeys, createHailApi } from '../shared/batchApi';
+import type { Batch, HailApi, JobListEntry, JobListFilter, JobListPageLink, JobState } from '../shared/batchApi';
+import { QueryProvider } from '../shared/queryClient';
+import { useAllJobs } from '../shared/useAllJobs';
+import { useRefreshOnBatchComplete } from '../shared/refreshOnBatchComplete';
 
 const REFRESH_INTERVAL_MS = 30_000;
-
-type JobState = 'Pending' | 'Ready' | 'Creating' | 'Running' | 'Failed' | 'Cancelled' | 'Error' | 'Success';
-
-interface JobListEntry {
-  job_id: number;
-  name: string | null;
-  state: JobState;
-  exit_code: number | null;
-}
 
 interface BatchSummary {
   id: number;
@@ -63,21 +60,6 @@ interface WatchedBranchPr {
   // Historical-PR fields (GitHub fallback branch).
   merged?: boolean | null;
   merge_commit_sha?: string | null;
-}
-
-interface BatchStatus {
-  id: number;
-  state: string;
-  complete: boolean;
-  cost: number | null;
-  n_jobs: number;
-  n_completed: number;
-  n_succeeded: number;
-  n_failed: number;
-  n_cancelled: number;
-  time_created: string | null;
-  time_completed: string | null;
-  attributes?: Record<string, string>;
 }
 
 interface BatchHistoryEntry {
@@ -153,40 +135,29 @@ async function fetchAllBatches(batchBaseUrl: string, q: string): Promise<BatchHi
   return all;
 }
 
-async function fetchAllJobs(batchBaseUrl: string, batchId: number): Promise<JobListEntry[]> {
-  const all: JobListEntry[] = [];
-  let lastJobId: number | undefined;
-  for (;;) {
-    const url = new URL(`${batchBaseUrl}/api/v1alpha/batches/${batchId}/jobs`, window.location.origin);
-    url.searchParams.set('recursive', 'true');
-    if (lastJobId !== undefined) url.searchParams.set('last_job_id', String(lastJobId));
-    const page = await apiFetch<{ jobs: JobListEntry[]; last_job_id?: number }>(url.toString());
-    all.push(...page.jobs);
-    if (page.last_job_id === undefined) break;
-    lastJobId = page.last_job_id;
-  }
-  return all;
-}
-
 const FAILED_JOBS_DISPLAY_LIMIT = 10;
 
-// Fetches up to FAILED_JOBS_DISPLAY_LIMIT + 1 failed/errored ("bad" state) job names for a
-// batch, so callers can show the first 10 and know whether there are more without having to
-// paginate through the whole batch.
-async function fetchFirstBadJobs(batchBaseUrl: string, batchId: number): Promise<JobListEntry[]> {
+const BAD_JOBS_FILTER: JobListFilter = { and: [{ field: 'state', op: 'in', value: ['Failed', 'Error'] }] };
+
+// Fetches up to FAILED_JOBS_DISPLAY_LIMIT + 1 failed/errored job names for a batch, so callers
+// can show the first 10 and know whether there are more. Each request scans a bounded window of
+// job ids, so a sparse result can take a few requests.
+async function fetchFirstBadJobs(api: HailApi, batchId: number): Promise<JobListEntry[]> {
   const found: JobListEntry[] = [];
-  let lastJobId: number | undefined;
-  while (found.length <= FAILED_JOBS_DISPLAY_LIMIT) {
-    const url = new URL(`${batchBaseUrl}/api/v1alpha/batches/${batchId}/jobs`, window.location.origin);
-    url.searchParams.set('recursive', 'true');
-    url.searchParams.set('q', 'bad');
-    if (lastJobId !== undefined) url.searchParams.set('last_job_id', String(lastJobId));
-    const page = await apiFetch<{ jobs: JobListEntry[]; last_job_id?: number }>(url.toString());
-    found.push(...page.jobs);
-    if (page.last_job_id === undefined) break;
-    lastJobId = page.last_job_id;
+  let start: JobListPageLink | null = null;
+  for (;;) {
+    const resp = await api.getJobList(batchId, {
+      jobGroupIds: [0],
+      recursive: true,
+      filter: BAD_JOBS_FILTER,
+      limit: FAILED_JOBS_DISPLAY_LIMIT + 1 - found.length,
+      scanStartJobId: start?.scan_start_job_id,
+      scanDirection: start?.scan_direction,
+    });
+    found.push(...resp.jobs);
+    start = resp.pagination.next_page;
+    if (found.length > FAILED_JOBS_DISPLAY_LIMIT || start == null) return found;
   }
-  return found.slice(0, FAILED_JOBS_DISPLAY_LIMIT + 1);
 }
 
 function storageUriToUrl(uri: string): string {
@@ -377,6 +348,7 @@ function BadJobsCell({
 }
 
 function BatchHistoryTable({ batches, batchBaseUrl }: { batches: BatchHistoryEntry[]; batchBaseUrl: string }): JSX.Element {
+  const api = useMemo(() => createHailApi(batchBaseUrl), [batchBaseUrl]);
   const [badJobs, setBadJobs] = useState<Map<number, BadJobsState> | null>(null);
 
   const loadBadJobs = useCallback(async () => {
@@ -384,7 +356,7 @@ function BatchHistoryTable({ batches, batchBaseUrl }: { batches: BatchHistoryEnt
     for (const b of batches) {
       setBadJobs((prev) => (prev ? new Map(prev).set(b.id, { status: 'loading' }) : prev));
       try {
-        const jobs = await fetchFirstBadJobs(batchBaseUrl, b.id);
+        const jobs = await fetchFirstBadJobs(api, b.id);
         const truncated = jobs.length > FAILED_JOBS_DISPLAY_LIMIT;
         setBadJobs((prev) =>
           prev ? new Map(prev).set(b.id, { status: 'loaded', jobs: jobs.slice(0, FAILED_JOBS_DISPLAY_LIMIT), truncated }) : prev
@@ -393,7 +365,7 @@ function BatchHistoryTable({ batches, batchBaseUrl }: { batches: BatchHistoryEnt
         setBadJobs((prev) => (prev ? new Map(prev).set(b.id, { status: 'error', message: 'failed to load' }) : prev));
       }
     }
-  }, [batches, batchBaseUrl]);
+  }, [batches, api]);
 
   if (batches.length === 0) return <p className="text-sm text-zinc-500">No builds.</p>;
 
@@ -508,7 +480,7 @@ function BuildPanel({ pr, basePath, batchBaseUrl, wbBranchName, prNumber, batchS
   batchBaseUrl: string;
   wbBranchName: string;
   prNumber: string;
-  batchStatus: BatchStatus | null;
+  batchStatus: Batch | null;
   jobs: JobListEntry[] | null;
   jobsError: string | null;
 }): JSX.Element {
@@ -623,7 +595,7 @@ function BuildPanel({ pr, basePath, batchBaseUrl, wbBranchName, prNumber, batchS
             <h3 className="text-sm font-semibold text-zinc-600 mb-1">Logging Queries</h3>
             <div className="text-sm space-y-0.5">
               {Object.entries(
-                gcpLoggingQueries(batchStatus.attributes.namespace, batchStatus.time_created, batchStatus.time_completed)
+                gcpLoggingQueries(batchStatus.attributes.namespace, batchStatus.time_created, batchStatus.time_completed ?? null)
               ).map(([name, link]) => (
                 <div key={name}>
                   <a href={link} target="_blank" rel="noopener noreferrer" className="text-sky-600 hover:underline">{name}</a>
@@ -782,11 +754,6 @@ function PrPage({ basePath, batchBaseUrl, wbIndex, prNumber }: {
   const [history, setHistory] = useState<BatchHistoryEntry[]>([]);
   const [deployHistory, setDeployHistory] = useState<BatchHistoryEntry[]>([]);
 
-  const [batchStatus, setBatchStatus] = useState<BatchStatus | null>(null);
-  const [jobs, setJobs] = useState<JobListEntry[] | null>(null);
-  const [jobsError, setJobsError] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
-  const [countdownKey, setCountdownKey] = useState(0);
   const [autoRefresh, setAutoRefreshState] = useState<boolean>(() => {
     try {
       return localStorage.getItem('ci.prPage.autoRefresh') !== 'false';
@@ -802,34 +769,27 @@ function PrPage({ basePath, batchBaseUrl, wbIndex, prNumber }: {
   }, []);
 
   const batchId = pr?.batch?.id;
+  const api = useMemo(() => createHailApi(batchBaseUrl), [batchBaseUrl]);
 
-  const refreshBuild = useCallback(async (isRefresh: boolean) => {
-    if (batchId === undefined) return;
-    if (isRefresh) setRefreshing(true);
-    try {
-      const [status, allJobs] = await Promise.all([
-        apiFetch<BatchStatus>(`${batchBaseUrl}/api/v1alpha/batches/${batchId}`),
-        fetchAllJobs(batchBaseUrl, batchId),
-      ]);
-      setBatchStatus(status);
-      setJobs(allJobs);
-      setJobsError(null);
-    } catch (e: unknown) {
-      setJobsError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setCountdownKey((k) => k + 1);
-      if (isRefresh) setRefreshing(false);
-    }
-  }, [batchBaseUrl, batchId]);
-
-  useEffect(() => { void refreshBuild(false); }, [refreshBuild]);
-
-  // Keep polling only while the current batch hasn't finished.
-  useEffect(() => {
-    if (batchStatus === null || batchStatus.complete || !autoRefresh) return;
-    const id = setInterval(() => { void refreshBuild(true); }, REFRESH_INTERVAL_MS);
-    return () => { clearInterval(id); };
-  }, [batchStatus, refreshBuild, autoRefresh]);
+  // Polled only while the batch is running.
+  const batchQuery = useQuery({
+    queryKey: batchQueryKeys.batch(batchId ?? ''),
+    queryFn: () => api.getBatch(String(batchId)),
+    enabled: batchId !== undefined,
+    refetchInterval: (query) => (autoRefresh && !query.state.data?.complete ? REFRESH_INTERVAL_MS : false),
+  });
+  const batchStatus = batchQuery.data ?? null;
+  const live = batchStatus != null && !batchStatus.complete && autoRefresh;
+  useRefreshOnBatchComplete(batchId, batchStatus?.complete);
+  const allJobs = useAllJobs(
+    api, batchId ?? 0, { jobGroupIds: [0], recursive: true, include: ['exit_code'] },
+    { enabled: batchId !== undefined, refetchInterval: live ? REFRESH_INTERVAL_MS : false },
+  );
+  const jobs = allJobs.jobs;
+  const buildError = batchQuery.error ?? allJobs.error;
+  const jobsError = buildError == null ? null : buildError instanceof Error ? buildError.message : String(buildError);
+  const refreshing = (batchQuery.isFetching && !batchQuery.isPending) || (allJobs.isFetching && jobs != null);
+  const countdownKey = batchQuery.dataUpdatedAt;
 
   useEffect(() => {
     apiFetch<{ branches: WatchedBranchListEntry[] }>(`${basePath}/api/v1alpha/watched_branches`)
@@ -990,11 +950,13 @@ if (container) {
   const wbIndex = container.dataset.watchedBranchIndex ?? '';
   const prNumber = container.dataset.prNumber ?? '';
   createRoot(container).render(
-    <PrPage
-      basePath={basePath}
-      batchBaseUrl={batchBaseUrl}
-      wbIndex={wbIndex}
-      prNumber={prNumber}
-    />
+    <QueryProvider>
+      <PrPage
+        basePath={basePath}
+        batchBaseUrl={batchBaseUrl}
+        wbIndex={wbIndex}
+        prNumber={prNumber}
+      />
+    </QueryProvider>
   );
 }

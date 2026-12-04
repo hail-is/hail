@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import type { Batch } from '../../shared/batchApi';
 import { costByCategory, hasFieldTerm, jobCountBreakdown, withFieldTerm } from './batchModels';
 import { BatchStateIcon } from './StateIcon';
@@ -11,22 +11,15 @@ import { SegmentedBar } from '../../shared/SegmentedBar';
 import { SpinnerIcon } from '../../shared/SpinnerIcon';
 import { QueryBuilder } from '../../shared/QueryBuilder';
 import { batchQueryFields } from '../../shared/queryFields';
+import { qLineSyntax } from '../../shared/querySyntax';
 import { defaultBatchQuery, useBatchList } from '../hooks/useBatchList';
 import { disableReactUi } from '../../shared/reactUiCookie';
 import { formatDuration } from '../../shared/timeUtils';
+import { useNow } from '../../shared/useNow';
 
 interface Props {
   basePath: string;
   username: string;
-}
-
-function useNow(intervalMs: number): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = setInterval(() => { setNow(Date.now()); }, intervalMs);
-    return () => { clearInterval(id); };
-  }, [intervalMs]);
-  return now;
 }
 
 function parseIso(iso: string | null | undefined): number | null {
@@ -382,6 +375,7 @@ export function BatchesPage({ basePath, username }: Props): JSX.Element {
       <div className="flex flex-col w-full mt-4 space-y-4">
         <QueryBuilder
           fields={batchQueryFields}
+          syntax={qLineSyntax}
           q={q}
           onSearch={setSearch}
           onDirtyChange={setQueryDirty}
