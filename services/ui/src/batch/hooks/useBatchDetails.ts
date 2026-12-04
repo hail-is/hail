@@ -1,13 +1,14 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { batchQueryKeys, createHailApi } from '../../shared/batchApi';
 import type {
-  Batch, BillingProjectInfo, JobListEntry, JobListInclude, JobListPagination, JobListParams, ScanDirection,
+  Batch, BillingProjectInfo, JobListEntry, JobListInclude, JobListParams, ScanDirection,
 } from '../../shared/batchApi';
 import { createJobListFilterSyntax, parseJobListFilter } from '../../shared/querySyntax';
 import type { QuerySyntax } from '../../shared/querySyntax';
 import { useRefreshOnBatchComplete } from '../../shared/refreshOnBatchComplete';
-import { useJobListCount, useJobListPage } from '../../shared/useJobList';
+import { useFillingJobListPage, useJobListCount } from '../../shared/useJobList';
+import type { ScanProgress } from '../../shared/useJobList';
 
 export interface UseBatchDetailsResult {
   batch: Batch | null;
@@ -28,9 +29,17 @@ export interface UseBatchDetailsResult {
   filter: string;
   hasPreviousPage: boolean;
   hasNextPage: boolean;
-  // Set when the page ended because it ran out of ids to scan rather than filling up (a sparse
-  // filter): the job ids it searched, so a short or empty page can say so.
-  scannedRange: ScannedRange | null;
+  // Set when paging ran past the last match (or before the first) and landed on the last (or
+  // first) page of results instead.
+  ranOffEnd: RanOffEnd | null;
+  // Set while a sparse filter's page is still filling in, or after it was stopped short.
+  scanProgress: ScanProgress | null;
+  stopScan: () => void;
+  // Why auto-refresh is on but this page isn't polled: it was stopped, or took more than one
+  // request to fill. `rescan` refreshes it by hand.
+  pageRefreshPaused: 'stopped' | 'multiWindow' | null;
+  rescanning: boolean;
+  rescan: () => void;
   setSearch: (_filter: string) => void;
   goToNextPage: () => void;
   goToPreviousPage: () => void;
@@ -46,7 +55,13 @@ const COUNT_REFRESH_INTERVAL_MS = 60_000;
 export const PAGE_SIZE = 50;
 const TABLE_INCLUDE: JobListInclude[] = ['start_time', 'end_time', 'exit_code', 'latest_attempt_duration', 'cost'];
 
+// `after`: landed on the last page of results, so nothing matches after its last row; `before`:
+// the first page, nothing before its first row.
+export type RanOffEnd = 'after' | 'before';
+
 interface PageState {
+  // Not in the URL: only for the page it was redirected to.
+  ranOffEnd?: RanOffEnd;
   filter: string;
   // Absent: the first page. A direction without a start job id starts from that end of the
   // batch, so `backward` alone is the last page.
@@ -81,27 +96,6 @@ function syncUrl({ filter, start }: PageState): void {
   }
   const search = params.toString();
   window.history.replaceState(null, '', search ? `?${search}` : window.location.pathname);
-}
-
-// The job ids a page searched, when it stopped at the scan limit rather than filling up: from the
-// requested start (or that end of the scan range) to just before the link in the scan direction.
-export interface ScannedRange {
-  from: number;
-  to: number;
-  direction: ScanDirection;
-}
-
-export function scannedRange(pagination: JobListPagination, start: PageState['start']): ScannedRange | null {
-  const { min, max } = pagination.scan_range;
-  if (pagination.page_end_reason !== 'scan_size' || min == null || max == null) return null;
-  if ((start?.scan_direction ?? 'forward') === 'forward') {
-    const from = Math.max(start?.scan_start_job_id ?? min, min);
-    const to = pagination.next_page ? pagination.next_page.scan_start_job_id - 1 : max;
-    return to >= from ? { from, to, direction: 'forward' } : null;
-  }
-  const to = Math.min(start?.scan_start_job_id ?? max, max);
-  const from = pagination.previous_page ? pagination.previous_page.scan_start_job_id + 1 : min;
-  return to >= from ? { from, to, direction: 'backward' } : null;
 }
 
 function errorText(e: unknown): string | null {
@@ -161,19 +155,30 @@ export function useBatchDetails(basePath: string, batchId: string): UseBatchDeta
     recursive: true,
     filter,
     include: TABLE_INCLUDE,
-    limit: PAGE_SIZE,
     scanStartJobId: page.start?.scan_start_job_id,
     scanDirection: page.start?.scan_direction,
   };
-  const jobsQuery = useJobListPage(api, batchId, tableParams, { refetchInterval: live ? REFRESH_INTERVAL_MS : false });
+  const jobsQuery = useFillingJobListPage(api, batchId, tableParams, {
+    pageSize: PAGE_SIZE,
+    refetchInterval: live ? REFRESH_INTERVAL_MS : false,
+  });
   const countQuery = useJobListCount(
     api, batchId, { jobGroupIds: [0], recursive: true, filter },
     { refetchInterval: live ? COUNT_REFRESH_INTERVAL_MS : false },
   );
 
-  const pagination = jobsQuery.data?.pagination;
-  const nextPage = pagination?.next_page ?? null;
-  const previousPage = pagination?.previous_page ?? null;
+  const { nextPage, previousPage } = jobsQuery;
+
+  // Paging past the last match (or before the first) scans to the end of the batch and finds
+  // nothing; show the last (or first) page of results instead. Only from a page that starts at a
+  // job id, so a filter with no matches at all settles on an empty end page rather than bouncing.
+  const ranOffEnd = jobsQuery.complete && jobsQuery.jobs?.length === 0 && page.start?.scan_start_job_id != null;
+  useEffect(() => {
+    if (!ranOffEnd) return;
+    setPage(page.start?.scan_direction === 'forward'
+      ? { filter: page.filter, start: { scan_direction: 'backward' }, ranOffEnd: 'after' }
+      : { filter: page.filter, start: null, ranOffEnd: 'before' });
+  }, [ranOffEnd, page, setPage]);
 
   const setSearch = useCallback((newFilter: string) => {
     setPage({ filter: newFilter, start: null });
@@ -201,7 +206,7 @@ export function useBatchDetails(basePath: string, batchId: string): UseBatchDeta
 
   return {
     batch,
-    jobs: jobsQuery.data?.jobs ?? null,
+    jobs: jobsQuery.jobs,
     totalJobs: countQuery.data ?? null,
     billingProjectInfo: billingProjectQuery.data ?? null,
     error: errorText(batchQuery.error),
@@ -218,8 +223,13 @@ export function useBatchDetails(basePath: string, batchId: string): UseBatchDeta
     filter: page.filter,
     hasPreviousPage: previousPage != null,
     hasNextPage: nextPage != null,
-    // Placeholder data is the previous page's, so its range would be for the wrong request.
-    scannedRange: pagination && !jobsQuery.isPlaceholderData ? scannedRange(pagination, page.start) : null,
+    ranOffEnd: page.ranOffEnd ?? null,
+    scanProgress: jobsQuery.progress,
+    stopScan: jobsQuery.stop,
+    pageRefreshPaused: !live || jobsQuery.filling || jobsQuery.isPlaceholderData ? null
+      : jobsQuery.stopped ? 'stopped' : jobsQuery.chunkCount > 1 ? 'multiWindow' : null,
+    rescanning: jobsQuery.isFetching && !jobsQuery.filling && !jobsQuery.isPlaceholderData,
+    rescan: jobsQuery.rescan,
     setSearch,
     goToNextPage,
     goToPreviousPage,
