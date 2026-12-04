@@ -194,19 +194,6 @@ class SimplifySuite {
     )
   }
 
-  @Test def testTableCountExplodeSetRewrite(implicit ctx: ExecuteContext): Unit = {
-    var ir: TableIR = TableRange(1, 1)
-    ir = TableMapRows(
-      ir,
-      InsertFields(
-        Ref(TableIR.rowName, ir.typ.rowType),
-        FastSeq("foo" -> Literal(TSet(TInt32), Set(1))),
-      ),
-    )
-    ir = TableExplode(ir, FastSeq("foo"))
-    assertEvalsTo(TableCount(ir), 1L)
-  }
-
   def testNestedInsertsSimplify() = {
     val unbound = Name("do-not-touch")
     val r = Ref(Name("unbound-struct"), TStruct("x" -> TInt32))
@@ -741,6 +728,67 @@ class SimplifySuite {
   @ParameterizedTest
   def testTableTailPushThrough(ir: TableIR, expected: BaseIR)(implicit ctx: ExecuteContext): Unit =
     ir should simplifyTo(expected)
+
+  def testTableCountSimplification() = {
+    def range = TableRange(10, 3)
+    def filtered(k: Int) = range.filter((_, row) => row.get("idx").ceq(k))
+    def base = filtered(0)
+
+    val matrixReader = MatrixRangeReader(MatrixRangeReaderParameters(3, 7, None), 1)
+    def matrixRange = MatrixRead(matrixReader.fullMatrixType, false, false, matrixReader)
+    def distinctMatrix = MatrixDistinctByRow(matrixRange)
+
+    val rowsAndGlobalsType = TStruct(
+      "rows" -> TArray(TStruct("nested" -> TStruct("arr" -> TArray(TInt32)))),
+      "global" -> TStruct.empty,
+    )
+    def rowsAndGlobals = In(0, rowsAndGlobalsType)
+    def parallelized = rowsAndGlobals.parallelize()
+
+    def intervalTable = TableRange(5, 1)
+      .mapRows((_, row) =>
+        row.insert(
+          "i" -> row.get("idx").invoke(
+            "Interval",
+            TInterval(TInt32),
+            row.get("idx") + 1,
+            True(),
+            False(),
+          )
+        )
+      )
+      .keyBy(FastSeq("i"))
+
+    Seq(
+      (range, I64(10L)),
+      (MatrixColsTable(matrixRange), I64(7L)),
+      (CastMatrixToTable(distinctMatrix, "entries", "cols"), MatrixRowsTable(distinctMatrix).count),
+      (parallelized, rowsAndGlobals.get("rows").len.toL),
+      (base.mapGlobals((_, _) => makestruct("g" -> I32(1))), base.count),
+      (base.mapRows((_, row) => row.insert("x" -> I32(1))), base.count),
+      (TableRepartition(base, 5, RepartitionStrategy.SHUFFLE), base.count),
+      (TableUnion(FastSeq(filtered(0), filtered(1))), filtered(0).count + filtered(1).count),
+      (base.keyBy(FastSeq()), base.count),
+      (TableOrderBy(base.keyBy(FastSeq()), FastSeq(SortField("idx", Descending))), base.count),
+      (TableLeftJoinRightDistinct(base, range, "right"), base.count),
+      (TableIntervalJoin(base, intervalTable, "right", product = false), base.count),
+      (base.rename(Map("idx" -> "idx2")), base.count),
+      (
+        base.aggregateByKey((_, _) => makestruct("n" -> ApplyAggOp(Count())())),
+        base.distinct.count,
+      ),
+      (
+        parallelized.explode("nested", "arr"),
+        parallelized.aggregate((_, row) => ApplyAggOp(Sum())(row.get("nested").get("arr").len.toL)),
+      ),
+      (base, base.count),
+    )
+  }
+
+  @ParameterizedTest
+  def testTableCountSimplification(table: TableIR, expected: IR)(implicit ctx: ExecuteContext)
+    : Unit =
+    table.count should simplifyTo(expected)
 
   def testAggregatingTableMapGlobalsStaysAboveRowFilters(): ArraySeq[TableIR] = {
     val mapped = TableRange(10, 3).mapGlobals((_, _) => makestruct("n" -> ApplyAggOp(Count())()))
