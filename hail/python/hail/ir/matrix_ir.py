@@ -784,9 +784,6 @@ class MatrixExplodeRows(MatrixIR):
         self.path = path
 
     def _handle_randomness(self, row_uid_field_name, col_uid_field_name):
-        if row_uid_field_name is None:
-            MatrixExplodeRows(self.child.handle_randomness(None, col_uid_field_name), self.path)
-
         child = self.child.handle_randomness(row_uid_field_name, col_uid_field_name)
 
         if row_uid_field_name not in child.typ.row_type.fields:
@@ -991,9 +988,6 @@ class MatrixExplodeCols(MatrixIR):
         self.path = path
 
     def _handle_randomness(self, row_uid_field_name, col_uid_field_name):
-        if col_uid_field_name is None:
-            MatrixExplodeCols(self.child.handle_randomness(row_uid_field_name, None), self.path)
-
         child = self.child.handle_randomness(row_uid_field_name, col_uid_field_name)
 
         if col_uid_field_name not in child.typ.col_type.fields:

@@ -780,7 +780,7 @@ case class MatrixExplodeRows(child: MatrixIR, path: IndexedSeq[String])
         s"No such row field at path '${path.mkString("/")}' in matrix row type '$rowType'."
       )
     }
-    child.typ.copy(rowType = rowType.structInsert(TIterable.elementType(f.typ), path))
+    child.typ.copy(rowType = rowType.structInsert(tcoerce[TArray](f.typ).elementType, path))
   }
 
   override def preservesRowsOrColsFrom: BaseIR = child
@@ -906,7 +906,7 @@ case class MatrixExplodeCols(child: MatrixIR, path: IndexedSeq[String])
       )
     }
 
-    child.typ.copy(colType = colType.structInsert(TIterable.elementType(f.typ), path))
+    child.typ.copy(colType = colType.structInsert(tcoerce[TArray](f.typ).elementType, path))
   }
 
   override def preservesRowsOrColsFrom: BaseIR = child
