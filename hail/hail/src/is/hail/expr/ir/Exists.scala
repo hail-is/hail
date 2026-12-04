@@ -31,45 +31,41 @@ object Forall {
     !Exists.inIR(node, n => !visitor(n))
 }
 
-object IsScanResult {
-  def apply(root: IR): Boolean = root match {
-    case _: ApplyScanOp => true
-    case AggFold(_, _, _, _, _, isScan) => isScan
-    case AggFilter(_, _, isScan) => isScan
-    case AggExplode(_, _, _, isScan) => isScan
-    case AggGroupBy(_, _, isScan) => isScan
-    case AggArrayPerElement(_, _, _, _, _, isScan) => isScan
-    case _ => false
-  }
-}
+object Contains {
+  def apply(s: Scope)(ir: IR): Boolean = {
+    val isScan = s == Scope.SCAN
+    val tracked: Tracked.T[Unit] = Tracked.track(s)
 
-object IsAggResult {
-  def apply(root: IR): Boolean = root match {
-    case _: ApplyAggOp => true
-    case AggFold(_, _, _, _, _, isScan) => !isScan
-    case AggFilter(_, _, isScan) => !isScan
-    case AggExplode(_, _, _, isScan) => !isScan
-    case AggGroupBy(_, _, isScan) => !isScan
-    case AggArrayPerElement(_, _, _, _, _, isScan) => !isScan
-    case _ => false
+    def go(ir: IR): Boolean =
+      reads(ir, isScan) || ir.existsChildWithEnv(tracked)((_, _) => ()) {
+        case (c: IR, Some(scope)) => scope == Scope.EVAL || go(c)
+        case _ => false
+      }
+
+    go(ir)
   }
+
+  private[ir] def reads(ir: IR, isScan: Boolean): Boolean =
+    ir match {
+      case _: ApplyAggOp => !isScan
+      case _: ApplyScanOp => isScan
+      case AggFold(_, _, _, _, _, `isScan`) => true
+      case AggFilter(_, _, `isScan`) => true
+      case AggExplode(_, _, _, `isScan`) => true
+      case AggGroupBy(_, _, `isScan`) => true
+      case AggArrayPerElement(_, _, _, _, _, `isScan`) => true
+      case _ => false
+    }
 }
 
 object ContainsAgg {
-  def apply(root: IR): Boolean = IsAggResult(root) || (root match {
-    case Block(bindings, body) =>
-      bindings.exists {
-        case Binding(_, _, Scope.AGG) => true
-        case Binding(_, value, _) => ContainsAgg(value)
-      } || ContainsAgg(body)
-    case _: TableAggregate => false
-    case _: MatrixAggregate => false
-    case StreamAgg(a, _, _) => ContainsAgg(a)
-    case _ => root.children.exists {
-        case child: IR => ContainsAgg(child)
-        case _ => false
-      }
-  })
+  def apply(root: IR): Boolean =
+    Contains(Scope.AGG)(root)
+}
+
+object ContainsScan {
+  def apply(root: IR): Boolean =
+    Contains(Scope.SCAN)(root)
 }
 
 object ContainsAggIntermediate {
@@ -109,21 +105,4 @@ object ContainsNonCommutativeAgg {
         case _ => false
       }
   }
-}
-
-object ContainsScan {
-  def apply(root: IR): Boolean = IsScanResult(root) || (root match {
-    case Block(bindings, body) =>
-      bindings.exists {
-        case Binding(_, _, Scope.SCAN) => true
-        case Binding(_, value, _) => ContainsScan(value)
-      } || ContainsScan(body)
-    case _: TableAggregate => false
-    case _: MatrixAggregate => false
-    case StreamAggScan(a, _, _) => ContainsScan(a)
-    case _ => root.children.exists {
-        case child: IR => ContainsScan(child)
-        case _ => false
-      }
-  })
 }

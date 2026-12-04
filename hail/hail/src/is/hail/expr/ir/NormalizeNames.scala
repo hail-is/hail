@@ -30,7 +30,7 @@ object NormalizeNames {
         case _ =>
           Set.empty
       }
-      val env = BindingEnv.empty[Name].createAgg.createScan
+      val env = BindingEnv.noBindings[Name]
       val normalize = new NormalizeNames(freeVariables)
       val res = normalize.normalizeIR(ir, env).run().asInstanceOf[T]
       UniquelyNamed.verify(ctx, res)
@@ -95,11 +95,15 @@ class NormalizeNames(freeVariables: Set[Name]) {
       }
       Recur(newName, args, typ).mapChildrenStackSafe(normalizeIR(_, env))
     case ir =>
-      val bindingsMap = mutable.HashMap.empty[Name, Name]
+      var bindingsMap: mutable.HashMap[Name, Name] = null
       val v: (Name, Type) => Name =
-        if (needsRenaming(ir)) (name, _) => bindingsMap.getOrElseUpdate(name, gen())
-        else (name, _) => name
-      ir.mapChildrenWithEnvStackSafe(env)(v)(normalizeIR).map(modifyNames(_, bindingsMap))
+        if (needsRenaming(ir)) { (name, _) =>
+          if (bindingsMap == null) bindingsMap = mutable.HashMap.empty
+          bindingsMap.getOrElseUpdate(name, gen())
+        } else (name, _) => name
+      ir.mapChildrenWithEnvStackSafe(env)(v)(normalizeIR).map { newIR =>
+        if (bindingsMap == null) newIR else modifyNames(newIR, bindingsMap)
+      }
   }
 
   private def modifyNames(ir: BaseIR, map: collection.Map[Name, Name]): BaseIR = {
