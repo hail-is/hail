@@ -4281,6 +4281,21 @@ class Table(BaseTable):
     def to_pandas(self, flatten=True, types={}):
         """Converts this table to a Pandas DataFrame.
 
+        Notes
+        -----
+        Object-valued columns can contain Hail objects, such as loci or
+        structs inside arrays. Even if the table is flattened, an array or
+        another collection can still contain these objects. Pickling the
+        DataFrame also pickles those objects, so loading it requires Hail.
+        To export a locus for a Python environment without Hail, select
+        its plain fields before converting. For example, for a table with
+        a ``locus`` field:
+
+        >>> plain_ht = ht.key_by()  # doctest: +SKIP
+        >>> plain_ht = plain_ht.select(contig=plain_ht.locus.contig,  # doctest: +SKIP
+        ...                            position=plain_ht.locus.position)
+        >>> df = plain_ht.to_pandas()  # doctest: +SKIP
+
         Parameters
         ----------
         flatten : :obj:`bool`
