@@ -606,6 +606,15 @@ class Tests(unittest.TestCase):
         assert self.equal_with_nans(multi_weight_betas_1, betas_pre_weighted_1)
         assert self.equal_with_nans(multi_weight_betas_2, betas_pre_weighted_2)
 
+    def test_weighted_linear_regression_rejects_row_indexed_weights(self):
+        mt = hl.utils.range_matrix_table(2, 6)
+        mt = mt.annotate_rows(weight=1.0)
+        mt = mt.annotate_cols(y=hl.float64(mt.col_idx**2))
+        mt = mt.annotate_entries(x=hl.float64(mt.col_idx + mt.row_idx))
+
+        with pytest.raises(hl.expr.ExpressionException, match=r'linear_regression_rows_nd/weights.*column'):
+            hl.linear_regression_rows(y=mt.y, x=mt.x, covariates=[1.0], weights=mt.weight)
+
     @test_timeout(3 * 60)
     def test_weighted_linear_regression__missing_weights_are_excluded(self):
         mt = hl.import_vcf(resource('regressionLinear.vcf'))

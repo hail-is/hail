@@ -466,6 +466,10 @@ def _linear_regression_rows_nd(y, x, covariates, block_size=16, weights=None, pa
         if weights is not None and len(weights) != 1:
             raise ValueError("Must specify same number of weights as groups of phenotypes")
 
+    if weights is not None:
+        for e in weights:
+            analyze('linear_regression_rows_nd/weights', e, mt._col_indices)
+
     cov_field_names = list(f'__cov{i}' for i in range(len(covariates)))
     weight_field_names = list(f'__weight_for_group_{i}' for i in range(len(weights))) if weights is not None else None
     weight_dict = dict(zip(weight_field_names, weights)) if weights is not None else {}
