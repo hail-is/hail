@@ -71,3 +71,7 @@ for providing free reviews for open-source projects.
 </a>
 
 [![Greptile: The War on Bugs](https://www.greptile.com/badge.svg)](https://www.greptile.com/?utm_source=oss_badge&utm_medium=readme&utm_campaign=greptile_for_open_source)
+
+## Related MCP server
+
+- [NIH RxNorm Drug Terminology MCP](https://mcpstamp.com/free-servers/nih-rxnorm-drug-terminology-mcp/) lets AI agents resolve RxCUI drug codes, NDC mappings, and normalized drug names with zero API keys.
