@@ -19,13 +19,11 @@ Certificates are obtained from Let's Encrypt. Every ninety (90) days, the follow
 - All Hail services reference this same letsencrypt-config Secret to access the certificate and configuration
 - The process is repeated every 90 days via the make script, automatically rotating the shared certificate for all services
 - The certificates are provisioned with Let's Encrypt, which generates certificates chaining to ISRG Root X1 or ISRG Root X2 that are widely trusted. 
-- The system enforces modern TLS security through NGINX configuration [ref](https://github.com/hail-is/hail/blob/main/letsencrypt/letsencrypt.sh#L31-L41) that requires:
-  - TLS 1.2 and 1.3 protocols only
-  - Strong cipher suites including:
-    - ECDHE-ECDSA with AES-GCM
-    - ECDHE-RSA with AES-GCM
-    - ECDHE with ChaCha20-Poly1305
-    - DHE-RSA with AES-GCM
+- The certificate key is ECDSA P-384 (`--key-type ecdsa --elliptic-curve secp384r1` in `letsencrypt.sh`).
+- TLS policy is enforced by the gateway's Envoy listener (`tls_params` in `gateway/envoy.yaml`), not by
+  `options-ssl-nginx.conf` (which is still written to the secret but nothing reads it):
+  - TLS 1.3 only
+  - Key exchange: `X25519MLKEM768` (hybrid post-quantum) preferred, `P-384` as the classical fallback
 - Reference Let's Encrypt Certificate Compatibility for further detail.
 
 
