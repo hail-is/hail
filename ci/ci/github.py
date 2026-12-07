@@ -1,6 +1,7 @@
 import asyncio
 import concurrent.futures
 import datetime
+import functools
 import json
 import logging
 import os
@@ -12,6 +13,8 @@ import traceback
 from shlex import quote as shq
 from typing import (
     Any,
+    Awaitable,
+    Callable,
     Dict,
     FrozenSet,
     Iterable,
@@ -23,6 +26,7 @@ from typing import (
     Sequence,
     Set,
     Tuple,
+    TypeVar,
     Union,
 )
 
@@ -213,7 +217,18 @@ class MergeFailureBatch:
         self.attributes = attributes
 
 
+class GitHubCallFailed(Exception):
+    """A GitHub call that still failed after retries, with which call it was."""
+
+    def __init__(self, what: str, cause: BaseException):
+        super().__init__(f'{what}: {cause}')
+        self.what = what
+        self.cause = cause
+
+
 def describe_exception(e: BaseException) -> str:
+    if isinstance(e, GitHubCallFailed):
+        return f'{e.what}: {describe_exception(e.cause)}'
     if isinstance(e, CalledProcessError):
         stdout = e.stdout.decode('utf-8', errors='replace')
         stderr = e.stderr.decode('utf-8', errors='replace')
@@ -1090,7 +1105,26 @@ class _GitHubGraphQL(Protocol):
     async def post(self, url: str, *, data: Any) -> Any: ...
 
 
-_GITHUB_GRAPHQL_PR_CHUNK_SIZE = 100
+_GITHUB_GRAPHQL_PR_CHUNK_SIZE = 20
+
+# GitHub answers with a 502 or 504 now and then, most often to the larger GraphQL queries
+_GITHUB_5XX_RETRY_DELAYS_SECS: Tuple[float, ...] = (2, 5)
+
+_T = TypeVar('_T')
+
+
+async def _retry_github_5xx(what: str, f: Callable[[], Awaitable[_T]]) -> _T:
+    for delay in _GITHUB_5XX_RETRY_DELAYS_SECS:
+        try:
+            return await f()
+        except gidgethub.GitHubBroken as e:
+            log.warning(f'{what}: {describe_exception(e)}; retrying in {delay}s')
+        await asyncio.sleep(delay)
+    try:
+        return await f()
+    except gidgethub.GitHubBroken as e:
+        raise GitHubCallFailed(what, e) from e
+
 
 _GRAPHQL_REVIEWER_FIELDS = """
   __typename
@@ -1249,7 +1283,10 @@ async def _fetch_pr_github_data(
                     f'repository(owner: "{owner}", name: "{repo_name}") {{ {"".join(aliases)} }} }}'
                 )
 
-            response = await gh.post("/graphql", data={"query": build_query(remaining)})
+            response = await _retry_github_5xx(
+                f'POST /graphql for PRs {list(remaining)}',
+                functools.partial(gh.post, "/graphql", data={"query": build_query(remaining)}),
+            )
             if errors := response.get("errors"):
                 # GitHub returns partial data with nulls where the token can't read a field, rather than failing
                 messages = sorted({e.get("message", str(e)) for e in errors})
@@ -1398,6 +1435,7 @@ class WatchedBranch(Code):
         t_update_start = time.monotonic()
         started_ms = self.last_update_started_ms = time_msecs()
         error: Optional[str] = None
+        stage = 'start'
         try:
             log.info(f'start update {self.short_str()}')
             self.updating = True
@@ -1405,19 +1443,33 @@ class WatchedBranch(Code):
             while self.github_changed or self.batch_changed or self.state_changed:
                 if self.github_changed:
                     self.github_changed = False
+                    stage = 'update github'
                     await self._update_github(db, gh)
 
                 if self.batch_changed:
                     self.batch_changed = False
+                    stage = 'update batch'
                     await self._update_batch(batch_client, db)
 
                 if self.state_changed:
                     self.state_changed = False
+                    stage = 'heal'
                     await self._heal(db, batch_client, gh, frozen)
                     if self.mergeable and self.merge_paused_reason(frozen) is None:
+                        stage = 'merge'
                         await self.try_to_merge(db, gh)
         except BaseException as e:
             error = f'{type(e).__name__}: {e}'
+            if isinstance(e, GitHubCallFailed):
+                self.record_github_api_error(e.what, e.cause)
+            if isinstance(e, Exception):
+                # Recorded here rather than by the caller, so updates triggered by webhooks and callbacks are recorded too
+                await record_event(
+                    db,
+                    CIEvent.UPDATE_FAILED,
+                    target_branch=self.branch.short_str(),
+                    message=f'{stage}: {describe_exception(e)}',
+                )
             raise
         finally:
             t_total = time.monotonic() - t_update_start
@@ -1550,7 +1602,8 @@ class WatchedBranch(Code):
 
         repo_ss = self.branch.repo.short_str()
 
-        branch_gh_json = await gh.getitem(f'/repos/{repo_ss}/git/refs/heads/{self.branch.name}')
+        ref_url = f'/repos/{repo_ss}/git/refs/heads/{self.branch.name}'
+        branch_gh_json = await _retry_github_5xx(f'GET {ref_url}', lambda: gh.getitem(ref_url))
         new_sha = branch_gh_json['object']['sha']
         if new_sha != self.sha:
             log.info(f'{self.branch.short_str()} sha changed: {self.sha} => {new_sha}')
@@ -1568,8 +1621,13 @@ class WatchedBranch(Code):
                 )
             self.last_seen_sha = new_sha
 
+        pulls_url = f'/repos/{repo_ss}/pulls?state=open&base={self.branch.name}'
+
+        async def list_open_prs() -> List[Dict[str, Any]]:
+            return [gh_json_pr async for gh_json_pr in gh.getiter(pulls_url)]
+
         new_prs: Dict[int, PR] = {}
-        async for gh_json_pr in gh.getiter(f'/repos/{repo_ss}/pulls?state=open&base={self.branch.name}'):
+        for gh_json_pr in await _retry_github_5xx(f'GET {pulls_url}', list_open_prs):
             number = gh_json_pr['number']
             if number in self.prs:
                 pr = self.prs[number]

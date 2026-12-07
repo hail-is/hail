@@ -3,19 +3,34 @@
 These mock out the GitHub API client so no network access is needed.
 """
 
+import http
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import gidgethub
 import pytest
 
-from ci.github import PR, GraphQLRateLimit, Review, ReviewRequest, _fetch_pr_github_data, _PrGithubData
+from ci.events import CIEvent
+from ci.github import (
+    PR,
+    FQBranch,
+    GitHubCallFailed,
+    GraphQLRateLimit,
+    Repo,
+    Review,
+    ReviewRequest,
+    WatchedBranch,
+    _fetch_pr_github_data,
+    _PrGithubData,
+    describe_exception,
+)
 from ci.utils import GithubStatus
 
 # ── Mock helpers ─────────────────────────────────────────────────────────────
 
 
 class MockGH:
-    """Records calls and returns pre-canned responses in order."""
+    """Records calls and returns pre-canned responses in order, raising any that are exceptions."""
 
     def __init__(self, responses):
         self._responses = list(responses)
@@ -29,6 +44,8 @@ class MockGH:
         response = self._responses[self.call_count]
         self.call_count += 1
         self.queries.append(data['query'])
+        if isinstance(response, BaseException):
+            raise response
         return response
 
 
@@ -124,6 +141,16 @@ def make_pr(number=123):
         )
     tb.state_changed = False  # reset; constructor sets it
     return pr
+
+
+def bad_gateway():
+    return gidgethub.GitHubBroken(http.HTTPStatus.BAD_GATEWAY)
+
+
+@pytest.fixture(autouse=True)
+def no_retry_delays():
+    with patch('ci.github._GITHUB_5XX_RETRY_DELAYS_SECS', (0, 0)):
+        yield
 
 
 # ── _fetch_pr_github_data ─────────────────────────────────────────────────────
@@ -228,6 +255,50 @@ async def test_empty_pr_list_makes_no_request():
 
     assert result == {}
     assert gh.call_count == 0
+
+
+async def test_chunks_prs_into_separate_requests():
+    numbers = list(range(1, 46))
+    gh = MockGH([
+        graphql_response({n: pr_response('APPROVED', []) for n in numbers[0:20]}),
+        graphql_response({n: pr_response('APPROVED', []) for n in numbers[20:40]}),
+        graphql_response({n: pr_response('APPROVED', []) for n in numbers[40:45]}),
+    ])
+
+    result, _ = await _fetch_pr_github_data(gh, 'hail-is', 'hail', numbers)
+
+    assert gh.call_count == 3
+    assert set(result) == set(numbers)
+
+
+async def test_5xx_is_retried_with_the_same_query():
+    nodes = [check_run('ci-test', 'SUCCESS')]
+    gh = MockGH([bad_gateway(), bad_gateway(), graphql_response({123: pr_response('APPROVED', nodes)})])
+
+    result, _ = await _fetch_pr_github_data(gh, 'hail-is', 'hail', [123])
+
+    assert gh.call_count == 3
+    assert gh.queries[0] == gh.queries[1] == gh.queries[2]
+    assert result[123].check_nodes == nodes
+
+
+async def test_5xx_after_retries_names_the_failing_call():
+    gh = MockGH([bad_gateway(), bad_gateway(), bad_gateway()])
+
+    with pytest.raises(GitHubCallFailed) as exc_info:
+        await _fetch_pr_github_data(gh, 'hail-is', 'hail', [123])
+
+    assert gh.call_count == 3
+    assert describe_exception(exc_info.value) == 'POST /graphql for PRs [123]: 502 GitHubBroken: Bad Gateway'
+
+
+async def test_4xx_is_not_retried():
+    gh = MockGH([gidgethub.BadRequest(http.HTTPStatus.FORBIDDEN)])
+
+    with pytest.raises(gidgethub.BadRequest):
+        await _fetch_pr_github_data(gh, 'hail-is', 'hail', [123])
+
+    assert gh.call_count == 1
 
 
 async def test_review_data_parsed_with_latest_request_time():
@@ -442,3 +513,31 @@ def test_review_data_stored_without_setting_state_changed():
     assert pr.review_requests == requests
     assert pr.reviews == reviews
     assert pr.target_branch.state_changed is False
+
+
+# ── WatchedBranch._update ─────────────────────────────────────────────────────
+
+
+async def test_webhook_triggered_update_failure_is_recorded():
+    wb = WatchedBranch(0, FQBranch(Repo('hail-is', 'hail'), 'main'), deployable=False, mergeable=True, developers=[])
+    gh = MagicMock()
+    gh.getitem = AsyncMock(side_effect=bad_gateway())
+
+    with patch('ci.github.record_event', new_callable=AsyncMock) as record_event:
+        with pytest.raises(GitHubCallFailed):
+            await wb.notify_github_changed(MagicMock(), MagicMock(), gh, frozen=False)
+
+    assert gh.getitem.await_count == 3
+    record_event.assert_awaited_once()
+    call = record_event.await_args
+    assert call is not None
+    assert call.args[1] == CIEvent.UPDATE_FAILED
+    assert call.kwargs == {
+        'target_branch': 'hail-is/hail:main',
+        'message': 'update github: GET /repos/hail-is/hail/git/refs/heads/main: 502 GitHubBroken: Bad Gateway',
+    }
+    assert not wb.updating
+    assert wb.last_update is not None and wb.last_update.error is not None
+    assert wb.last_github_api_error is not None
+    assert wb.last_github_api_error.operation == 'GET /repos/hail-is/hail/git/refs/heads/main'
+    assert wb.last_github_api_error.status == 502

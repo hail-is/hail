@@ -1742,15 +1742,10 @@ async def update_loop(app: web.Application):
                 )
         except concurrent.futures.CancelledError:
             raise
-        except Exception as e:  # pylint: disable=broad-except
+        except Exception:  # pylint: disable=broad-except
+            # WatchedBranch._update records the update_failed event
             if wb:
                 log.exception(f'{wb.branch.short_str()} update failed due to exception')
-                await record_event(
-                    app[AppKeys.DB],
-                    CIEvent.UPDATE_FAILED,
-                    target_branch=wb.branch.short_str(),
-                    message=describe_exception(e),
-                )
         await asyncio.sleep(300)
 
 
