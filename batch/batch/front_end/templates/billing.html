@@ -21,6 +21,14 @@
         </div>
       </div>
     </form>
+    <div class='flex flex-wrap gap-2 mt-3'>
+      {% for label, first, last in date_presets %}
+      <a class='border rounded px-2 py-1 text-sm hover:bg-slate-100'
+          href="{{ base_path }}/billing?start={{ first | urlencode }}{% if last %}&amp;end={{ last | urlencode }}{% endif %}">
+        {{ label }}
+      </a>
+      {% endfor %}
+    </div>
     <p class='text-zinc-500 text-balance py-8'>
       Start must be a date in the format MM/DD/YYYY. End is an optional date in the format
       MM/DD/YYYY. Leave End empty to include currently running batches. If End is not empty,

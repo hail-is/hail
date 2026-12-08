@@ -3280,6 +3280,17 @@ async def _query_billing(request: web.Request, user: Optional[str] = None) -> Tu
     return (billing, start_query, end_query)
 
 
+def _billing_date_presets(today: datetime.date):
+    month_start = today.replace(day=1)
+    previous_month_end = month_start - datetime.timedelta(days=1)
+    previous_week_end = today - datetime.timedelta(days=today.weekday() + 1)
+    return (
+        ('This month', month_start, None),
+        ('Last month', previous_month_end.replace(day=1), previous_month_end),
+        ('Last week', previous_week_end - datetime.timedelta(days=6), previous_week_end),
+    )
+
+
 @routes.get('/billing')
 @web_security_headers
 @auth.authenticated_users_only()
@@ -3317,13 +3328,19 @@ async def ui_get_billing(request, userdata):
 
     total_cost = cost_str(sum(record['cost'] for record in billing))
 
+    today = datetime.date.today()
+    date_format = '%m/%d/%Y'
     page_context = {
+        'date_presets': [
+            (label, first.strftime(date_format), last.strftime(date_format) if last else None)
+            for label, first, last in _billing_date_presets(today)
+        ],
         'billing_by_project': billing_by_project_list,
         'billing_by_user': billing_by_user_list,
         'billing_by_project_user': billing_by_project_user,
         'start': start,
         'end': end,
-        'today': datetime.datetime.now().strftime('%m/%d/%Y'),
+        'today': today.strftime(date_format),
         'user': userdata['username'],
         'total_cost': total_cost,
     }
