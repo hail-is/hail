@@ -1,12 +1,13 @@
 import { useState, useRef, useEffect } from 'react';
-import type { BillingRecord } from '../../shared/batchApi';
+import type { BillingProject, BillingRecord } from '../../shared/batchApi';
 import { createHailApi } from '../../shared/batchApi';
 import { userFacingErrorMessage } from '../../shared/hailApiFetch';
 import { fmtCost } from './fmt';
 import { ErrorBanner } from './shared';
-
-type Tab = 'by-project' | 'by-user' | 'by-bp-user' | 'by-quote' | 'by-quote-bp';
-type Mode = 'billing-projects' | 'quotes' | 'just-me';
+import {
+  type Dim, type Mode, type SpendRow,
+  DIM_LABEL, MODE_TABS, MODE_DEFAULT_TAB, tabKey, tabLabel, csvColumns, groupSpend, explicitlyManagedQuotes, memberBillingProjects, scopeRecords,
+} from './spend';
 
 interface Props {
   basePath: string;
@@ -29,24 +30,6 @@ function toCsv(rows: string[][], columns: string[]): string {
     lines.push(row.map(csvEscape).join(','));
   }
   return lines.join('\n');
-}
-
-// The billing API returns one record per (billing project, user); sum them per (quote, billing project).
-function sumByQuoteAndBp(records: BillingRecord[]): [string, string, number][] {
-  const byQuote = new Map<string, Map<string, number>>();
-  for (const r of records) {
-    let byBp = byQuote.get(r.quote_name);
-    if (byBp === undefined) {
-      byBp = new Map<string, number>();
-      byQuote.set(r.quote_name, byBp);
-    }
-    byBp.set(r.billing_project, (byBp.get(r.billing_project) ?? 0) + r.total_spent);
-  }
-  const rows: [string, string, number][] = [];
-  for (const [quote, byBp] of byQuote) {
-    for (const [bp, cost] of byBp) rows.push([quote, bp, cost]);
-  }
-  return rows.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
 }
 
 // The billing API expects MM/DD/YYYY and silently returns no records for anything it can't parse.
@@ -79,48 +62,15 @@ function firstOfMonthMmDdYyyy(): string {
 }
 
 function buildCsv(
-  records: BillingRecord[],
-  tab: Tab,
+  rows: SpendRow[],
+  dims: Dim[],
   appliedStart: string,
   appliedEnd: string,
 ): { csv: string; filename: string } {
   const startIso = appliedStart ? mmddyyyyToIso(appliedStart) : firstOfMonthIso();
   const endIso = appliedEnd ? mmddyyyyToIso(appliedEnd) : todayIso();
-
-  let csv: string;
-  let label: string;
-
-  if (tab === 'by-project') {
-    const acc = new Map<string, number>();
-    for (const r of records) acc.set(r.billing_project, (acc.get(r.billing_project) ?? 0) + r.total_spent);
-    const rows = [...acc.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([bp, cost]) => [bp, String(cost)]);
-    csv = toCsv(rows, ['billing_project', 'total_spent']);
-    label = 'by billing project';
-  } else if (tab === 'by-user') {
-    const acc = new Map<string, number>();
-    for (const r of records) acc.set(r.user, (acc.get(r.user) ?? 0) + r.total_spent);
-    const rows = [...acc.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([u, cost]) => [u, String(cost)]);
-    csv = toCsv(rows, ['user', 'total_spent']);
-    label = 'by user';
-  } else if (tab === 'by-quote') {
-    const acc = new Map<string, number>();
-    for (const r of records) acc.set(r.quote_name, (acc.get(r.quote_name) ?? 0) + r.total_spent);
-    const rows = [...acc.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([q, cost]) => [q, String(cost)]);
-    csv = toCsv(rows, ['quote_name', 'total_spent']);
-    label = 'by quote';
-  } else if (tab === 'by-quote-bp') {
-    const rows = sumByQuoteAndBp(records).map(([q, bp, cost]) => [q, bp, String(cost)]);
-    csv = toCsv(rows, ['quote_name', 'billing_project', 'total_spent']);
-    label = 'by quote and billing project';
-  } else {
-    const rows = [...records]
-      .sort((a, b) => a.billing_project.localeCompare(b.billing_project) || a.user.localeCompare(b.user))
-      .map((r) => [r.billing_project, r.user, String(r.total_spent)]);
-    csv = toCsv(rows, ['billing_project', 'user', 'total_spent']);
-    label = 'by billing project and user';
-  }
-
-  return { csv, filename: `Hail billing export ${startIso} to ${endIso} ${label}.csv` };
+  const csv = toCsv(rows.map((r) => [...r.keys, String(r.cost)]), csvColumns(dims));
+  return { csv, filename: `Hail billing export ${startIso} to ${endIso} ${tabLabel(dims).toLowerCase()}.csv` };
 }
 
 function TabButton({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) {
@@ -222,13 +172,12 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
   const [records, setRecords] = useState<BillingRecord[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [showQuotes, setShowQuotes] = useState(isGlobalBm);
-  const [mode, setMode] = useState<Mode>('billing-projects');
-  const [tab, setTab] = useState<Tab>('by-project');
+  // Until the user picks one, the first mode and tab that apply to them.
+  const [chosenMode, setChosenMode] = useState<Mode | null>(null);
+  const [chosenTab, setChosenTab] = useState<string | null>(null);
   const [exportStatus, setExportStatus] = useState('');
   const exportStatusTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [managedQuoteNames, setManagedQuoteNames] = useState<Set<string> | null>(null);
-  const [bpCount, setBpCount] = useState<number | null>(null);
+  const [bps, setBps] = useState<BillingProject[] | null>(null);
 
   const isDirty = start !== appliedStart || end !== appliedEnd;
 
@@ -254,21 +203,8 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
 
   useEffect(() => {
     void fetchData(start, end);
-    api.getBillingProjects().then((bps) => { setBpCount(bps.length); }).catch(() => {});
+    api.getBillingProjects().then(setBps).catch(() => { setBps([]); });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    api.getQuotes().then((quotes) => {
-      const names = new Set(quotes.map((q) => q.name));
-      setManagedQuoteNames(names);
-      if (names.size > 0) {
-        setShowQuotes(true);
-        setMode('quotes');
-        setTab('by-quote');
-      }
-    }).catch(() => {});
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleApply = async (e: React.FormEvent) => {
@@ -281,63 +217,42 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
     setEnd(appliedEnd);
   };
 
+  const managedQuotes = explicitlyManagedQuotes(bps ?? [], username);
+  const memberBps = memberBillingProjects(bps ?? [], username);
+
+  const availableModes: Mode[] = [
+    ...(isGlobalBm ? ['global' as const] : []),
+    ...(managedQuotes.size > 0 ? ['quote-manager' as const] : []),
+    ...(memberBps.size > 0 ? ['member' as const] : []),
+    'just-me' as const,
+  ];
+  const mode = chosenMode !== null && availableModes.includes(chosenMode) ? chosenMode : availableModes[0];
+  const tabs = MODE_TABS[mode];
+  const tabKeyToShow = chosenTab ?? tabKey(MODE_DEFAULT_TAB[mode]);
+  const dims = tabs.find((t) => tabKey(t) === tabKeyToShow) ?? tabs[0];
+
   const handleModeChange = (newMode: Mode) => {
-    setMode(newMode);
-    if (newMode === 'billing-projects') {
-      setTab('by-project');
-    } else if (newMode === 'quotes') {
-      setTab('by-quote');
-    } else {
-      setTab('by-bp-user');
-    }
+    setChosenMode(newMode);
+    setChosenTab(null);
   };
 
-  const quoteRecords = records && managedQuoteNames
-    ? records.filter((r) => managedQuoteNames.has(r.quote_name))
-    : records;
-
-  const justMeRecords = records ? records.filter((r) => r.user === username) : null;
-
-  const activeRecords = mode === 'quotes' ? quoteRecords : mode === 'just-me' ? justMeRecords : records;
+  const activeRecords = records ? scopeRecords(records, mode, username, managedQuotes, memberBps) : null;
   const totalCost = activeRecords ? fmtCost(activeRecords.reduce((s, r) => s + r.total_spent, 0)) : null;
 
-  const byProject: [string, string][] = records
+  // "Just me" always shows the user's own row, even with no spend.
+  const spendRows: SpendRow[] = activeRecords
     ? (() => {
-        const acc = new Map<string, number>();
-        for (const r of records) acc.set(r.billing_project, (acc.get(r.billing_project) ?? 0) + r.total_spent);
-        return [...acc.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([bp, cost]): [string, string] => [bp, fmtCost(cost) || '$0']);
+        const rows = groupSpend(activeRecords, dims);
+        if (mode === 'just-me' && rows.length === 0) {
+          return [{ keys: dims.map((d) => (d === 'user' ? username : '')), cost: 0 }];
+        }
+        return rows;
       })()
-    : [];
-
-  const byUser: [string, string][] = records
-    ? (() => {
-        const acc = new Map<string, number>();
-        for (const r of records) acc.set(r.user, (acc.get(r.user) ?? 0) + r.total_spent);
-        return [...acc.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([u, cost]): [string, string] => [u, fmtCost(cost) || '$0']);
-      })()
-    : [];
-
-  const byBpUser: [string, string, string][] = activeRecords
-    ? [...activeRecords]
-        .sort((a, b) => a.billing_project.localeCompare(b.billing_project) || a.user.localeCompare(b.user))
-        .map((r): [string, string, string] => [r.billing_project, r.user, fmtCost(r.total_spent) || '$0'])
-    : [];
-
-  const byQuote: [string, string][] = quoteRecords
-    ? (() => {
-        const acc = new Map<string, number>();
-        for (const r of quoteRecords) acc.set(r.quote_name, (acc.get(r.quote_name) ?? 0) + r.total_spent);
-        return [...acc.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([q, cost]): [string, string] => [q, fmtCost(cost) || '$0']);
-      })()
-    : [];
-
-  const byQuoteBp: [string, string, string][] = quoteRecords
-    ? sumByQuoteAndBp(quoteRecords).map(([q, bp, cost]): [string, string, string] => [q, bp, fmtCost(cost) || '$0'])
     : [];
 
   const doExport = (action: 'download' | 'copy') => {
     if (!activeRecords) return;
-    const { csv, filename } = buildCsv(activeRecords, tab, appliedStart, appliedEnd);
+    const { csv, filename } = buildCsv(spendRows, dims, appliedStart, appliedEnd);
 
     if (action === 'download') {
       const blob = new Blob([csv], { type: 'text/csv' });
@@ -361,11 +276,21 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
     exportStatusTimeout.current = setTimeout(() => { setExportStatus(''); }, 1500);
   };
 
-  const spendContext = mode === 'billing-projects'
-    ? `In your billing projects, ${appliedStart} – ${appliedEnd || 'today'}`
-    : mode === 'quotes'
-    ? `Across your managed quotes, ${appliedStart} – ${appliedEnd || 'today'}`
-    : `Your personal spend, ${appliedStart} – ${appliedEnd || 'today'}`;
+  const SPEND_CONTEXT: Record<Mode, string> = {
+    'global': 'All spend',
+    'quote-manager': 'Across the quotes you manage',
+    'member': "In the billing projects you're a member of",
+    'just-me': 'Your personal spend',
+  };
+  const spendContext = `${SPEND_CONTEXT[mode]}, ${appliedStart} – ${appliedEnd || 'today'}`;
+
+  // The detail goes on a second line; the buttons are fixed at two lines high so they don't jump as counts load in.
+  const MODE_LABEL: Record<Mode, [string, string]> = {
+    'global': ['A global billing manager', ''],
+    'quote-manager': ['A quote manager', `(of ${managedQuotes.size} quotes)`],
+    'member': ['A member', `(of ${memberBps.size} billing projects)`],
+    'just-me': ['Just me', ''],
+  };
 
   return (
     <div className="flex flex-wrap justify-around items-start md:mt-16">
@@ -423,33 +348,20 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
         </form>
 
         <div className="mt-6">
-          <p className="text-sm text-zinc-500 mb-2">View spending as…</p>
-          <div className="flex rounded border border-zinc-300 overflow-hidden">
-            {showQuotes && managedQuoteNames !== null && managedQuoteNames.size > 0 && (
+          <p className="text-sm text-zinc-500 mb-2">View spending as:</p>
+          {/* Which options apply is known once the billing projects load; until then, hold their space. */}
+          <div className={`flex h-14 rounded overflow-hidden ${bps !== null ? 'border border-zinc-300' : ''}`}>
+            {bps !== null && availableModes.map((m, i) => (
               <button
+                key={m}
                 type="button"
-                onClick={() => { handleModeChange('quotes'); }}
-                className={`flex-1 px-4 py-2 text-sm hover:cursor-pointer ${mode === 'quotes' ? 'bg-blue-600 text-white' : 'bg-white text-zinc-600 hover:bg-zinc-50'}`}
+                onClick={() => { handleModeChange(m); }}
+                className={`flex-1 px-4 flex flex-col items-center justify-center text-sm hover:cursor-pointer ${i > 0 ? 'border-l border-zinc-300' : ''} ${mode === m ? 'bg-blue-600 text-white' : 'bg-white text-zinc-600 hover:bg-zinc-50'}`}
               >
-                … a quote manager (of {managedQuoteNames.size} quotes)
+                <span className="block">{MODE_LABEL[m][0]}</span>
+                {MODE_LABEL[m][1] && <span className="block">{MODE_LABEL[m][1]}</span>}
               </button>
-            )}
-            {bpCount !== null && bpCount > 0 && (
-              <button
-                type="button"
-                onClick={() => { handleModeChange('billing-projects'); }}
-                className={`flex-1 px-4 py-2 text-sm border-l border-zinc-300 hover:cursor-pointer ${mode === 'billing-projects' ? 'bg-blue-600 text-white' : 'bg-white text-zinc-600 hover:bg-zinc-50'}`}
-              >
-                … a member (of {bpCount} billing projects)
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => { handleModeChange('just-me'); }}
-              className={`flex-1 px-4 py-2 text-sm border-l border-zinc-300 hover:cursor-pointer ${mode === 'just-me' ? 'bg-blue-600 text-white' : 'bg-white text-zinc-600 hover:bg-zinc-50'}`}
-            >
-              … just me
-            </button>
+            ))}
           </div>
         </div>
 
@@ -471,7 +383,7 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
           </div>
         )}
 
-        {!loading && records && (
+        {!loading && records && bps && (
           <>
             <div className="m-4 p-4 bg-white border rounded">
               <p className="text-xs text-zinc-400 uppercase tracking-wide font-medium mb-1">Total spend</p>
@@ -481,12 +393,9 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
 
             <div className="bg-white">
               <div className="flex border-b text-lg flex-wrap items-center">
-                {mode === 'billing-projects' && <TabButton label="By Billing Project" active={tab === 'by-project'} onClick={() => { setTab('by-project'); }} />}
-                {mode === 'billing-projects' && isGlobalBm && <TabButton label="By User" active={tab === 'by-user'} onClick={() => { setTab('by-user'); }} />}
-                {mode === 'billing-projects' && <TabButton label="By Billing Project and User" active={tab === 'by-bp-user'} onClick={() => { setTab('by-bp-user'); }} />}
-                {mode === 'quotes' && <TabButton label="By Quote" active={tab === 'by-quote'} onClick={() => { setTab('by-quote'); }} />}
-                {mode === 'quotes' && <TabButton label="By Quote and Billing Project" active={tab === 'by-quote-bp'} onClick={() => { setTab('by-quote-bp'); }} />}
-                {mode === 'just-me' && <TabButton label="By Billing Project and User" active={tab === 'by-bp-user'} onClick={() => { setTab('by-bp-user'); }} />}
+                {tabs.map((t) => (
+                  <TabButton key={tabKey(t)} label={tabLabel(t)} active={t === dims} onClick={() => { setChosenTab(tabKey(t)); }} />
+                ))}
                 <div className="ml-auto flex items-center gap-1 px-3 pb-1">
                   {exportStatus && <span className="text-sm text-zinc-400">{exportStatus}</span>}
                   <button
@@ -506,11 +415,11 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
                 </div>
               </div>
 
-              {tab === 'by-project' && <SortableTable rows={byProject} columns={['Billing Project', 'Cost']} />}
-              {tab === 'by-user' && <SortableTable rows={byUser} columns={['User', 'Cost']} />}
-              {tab === 'by-bp-user' && <SortableTable rows={byBpUser} columns={['Billing Project', 'User', 'Cost']} />}
-              {tab === 'by-quote' && <SortableTable rows={byQuote} columns={['Quote', 'Cost']} />}
-              {tab === 'by-quote-bp' && <SortableTable rows={byQuoteBp} columns={['Quote', 'Billing Project', 'Cost']} />}
+              <SortableTable
+                key={tabKey(dims)}
+                rows={spendRows.map((r) => [...r.keys.map((k) => k || '—'), fmtCost(r.cost) || '$0'])}
+                columns={[...dims.map((d) => DIM_LABEL[d]), 'Cost']}
+              />
             </div>
           </>
         )}
