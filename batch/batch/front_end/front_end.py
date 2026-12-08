@@ -3280,7 +3280,7 @@ async def _query_billing(request: web.Request, user: Optional[str] = None) -> Tu
     return (billing, start_query, end_query)
 
 
-def _billing_date_presets(today: datetime.date):
+def _billing_date_presets(today: datetime.date) -> Tuple[Tuple[str, datetime.date, Optional[datetime.date]], ...]:
     month_start = today.replace(day=1)
     previous_month_end = month_start - datetime.timedelta(days=1)
     previous_week_end = today - datetime.timedelta(days=today.weekday() + 1)
