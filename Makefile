@@ -320,7 +320,7 @@ terra-batch-worker-image: batch-worker-image
 		--build-arg BASE_IMAGE=$(shell cat batch-worker-image)
 	echo $(IMAGE_NAME) > $@
 
-letsencrypt-image:
+letsencrypt-image: $(shell git ls-files letsencrypt/Dockerfile letsencrypt/letsencrypt.sh letsencrypt/revoke-certs.sh)
 	./docker-build.sh letsencrypt Dockerfile $(IMAGE_NAME)
 	echo $(IMAGE_NAME) > $@
 

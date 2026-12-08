@@ -22,27 +22,51 @@ def current_envoy_version() -> tuple[str, str]:
     raise SystemExit('ERROR: Could not find envoy version in envoy image files')
 
 
-def latest_patch_release(series: str) -> str:
-    """Return the latest non-prerelease patch version within the given minor series from GitHub."""
-    url = 'https://api.github.com/repos/envoyproxy/envoy/releases?per_page=50'
-    req = urllib.request.Request(
-        url,
-        headers={'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'},
+def fetch_releases() -> list[dict]:
+    """Return all releases from GitHub, following pagination."""
+    releases: list[dict] = []
+    page = 1
+    while True:
+        url = f'https://api.github.com/repos/envoyproxy/envoy/releases?per_page=100&page={page}'
+        req = urllib.request.Request(
+            url,
+            headers={'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'},
+        )
+        with urllib.request.urlopen(req, timeout=30) as r:  # nosec B310
+            batch = json.loads(r.read())
+        if not batch:
+            return releases
+        releases.extend(batch)
+        page += 1
+
+
+def latest_patches_by_series(releases: list[dict]) -> dict[tuple[int, int], int]:
+    """Map (major, minor) to the latest non-prerelease patch number in that series."""
+    release_re = re.compile(r'^v(\d+)\.(\d+)\.(\d+)$')
+    latest: dict[tuple[int, int], int] = {}
+    for release in releases:
+        if release['prerelease'] or not (m := release_re.match(release['tag_name'])):
+            continue
+        series = (int(m.group(1)), int(m.group(2)))
+        latest[series] = max(latest.get(series, -1), int(m.group(3)))
+    return latest
+
+
+# Envoy supports roughly the four most recent minor series; older ones get no security fixes.
+SUPPORTED_SERIES_COUNT = 4
+
+
+def warn_if_unsupported(series: tuple[int, int], latest: dict[tuple[int, int], int]) -> None:
+    newest = sorted(latest, reverse=True)
+    if series in newest[:SUPPORTED_SERIES_COUNT]:
+        return
+    newest_version = f'{newest[0][0]}.{newest[0][1]}.{latest[newest[0]]}'
+    print(
+        f'WARNING: envoy {series[0]}.{series[1]} is no longer among the {SUPPORTED_SERIES_COUNT} most recent minor '
+        f'series and is likely out of support. The newest release is v{newest_version}. Minor upgrades may '
+        f'contain breaking changes: update by hand after reading the envoy version history.',
+        file=sys.stderr,
     )
-    with urllib.request.urlopen(req, timeout=30) as r:  # nosec B310
-        releases = json.loads(r.read())
-
-    series_re = re.compile(rf'^v{re.escape(series)}\.(\d+)$')
-    patches = [
-        (int(m.group(1)), release['tag_name'])
-        for release in releases
-        if (m := series_re.match(release['tag_name'])) and not release['prerelease']
-    ]
-    if not patches:
-        raise SystemExit(f'ERROR: No releases found for series {series}')
-
-    _, latest_tag = max(patches)
-    return latest_tag.lstrip('v')
 
 
 def update_files(old_version: str, new_version: str) -> None:
@@ -56,11 +80,18 @@ def update_files(old_version: str, new_version: str) -> None:
 
 
 def main() -> None:
-    series, current_version = current_envoy_version()
-    print(f'Current version: v{current_version} (series {series})')
-    print(f'Querying GitHub for latest v{series}.x release...')
+    series_str, current_version = current_envoy_version()
+    print(f'Current version: v{current_version} (series {series_str})')
+    print('Querying GitHub for envoy releases...')
 
-    latest_version = latest_patch_release(series)
+    latest = latest_patches_by_series(fetch_releases())
+    major, minor = series_str.split('.')
+    series = (int(major), int(minor))
+    warn_if_unsupported(series, latest)
+
+    if series not in latest:
+        raise SystemExit(f'ERROR: No releases found for series {series_str}')
+    latest_version = f'{series_str}.{latest[series]}'
 
     if current_version == latest_version:
         print(f'Already up to date: v{current_version}')
