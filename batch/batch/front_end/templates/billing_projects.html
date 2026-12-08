@@ -76,7 +76,8 @@
         </div>
         <div class='flex-col justify-around items-center space-y-1' x-cloak x-show='editing'>
           {% if userdata['system_permissions']['delete_all_billing_projects'] %}
-          <form action="{{ base_path }}/billing_projects/{{ bp['billing_project'] }}/close" method="POST">
+          <form action="{{ base_path }}/billing_projects/{{ bp['billing_project'] }}/close" method="POST"
+            x-on:submit="if (!window.confirm('Close this billing project? Its running batches will be cancelled.')) $event.preventDefault()">
             <input type="hidden" name="_csrf" value="{{ csrf_token }}">
             {{ danger_button('Close') }}
           </form>
