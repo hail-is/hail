@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { BarChart, Bar, XAxis, YAxis, ResponsiveContainer } from 'recharts';
-import type { BillingEvent, BillingProject, Quote, QuoteSummary } from '../../shared/batchApi';
+import type { BillingEvent, BillingProject, Quote, QuoteBillingProject, QuoteSummary } from '../../shared/batchApi';
 import { createHailApi, INTERNAL_QUOTE_NAME } from '../../shared/batchApi';
 import { userFacingErrorMessage } from '../../shared/hailApiFetch';
 import { fmtCost, fmtDollars } from './fmt';
@@ -133,7 +133,7 @@ export function CompactBudgetBar({ accrued, limit }: BudgetBarProps) {
   );
 }
 
-function isLowBudget(bp: BillingProject): boolean {
+function isLowBudget(bp: QuoteBillingProject): boolean {
   return bp.limit !== null && bp.accrued_cost >= bp.limit * 0.9;
 }
 
@@ -148,7 +148,10 @@ const SORT_DEFAULT_DIR = new Map<BPSortKey, SortDir>([
   ['usage', 'desc'],
 ]);
 
-function sortBps(bps: BillingProject[], key: BPSortKey, dir: SortDir): BillingProject[] {
+// The quote columns are filled only for billing projects listed outside a quote.
+type BpRow = QuoteBillingProject & Partial<Pick<BillingProject, 'quote_name' | 'can_view_quote'>>;
+
+function sortBps(bps: BpRow[], key: BPSortKey, dir: SortDir): BpRow[] {
   return [...bps].sort((a, b) => {
     let cmp = 0;
     switch (key) {
@@ -156,7 +159,7 @@ function sortBps(bps: BillingProject[], key: BPSortKey, dir: SortDir): BillingPr
         cmp = a.billing_project.localeCompare(b.billing_project);
         break;
       case 'quote':
-        cmp = a.quote_name.localeCompare(b.quote_name);
+        cmp = (a.quote_name ?? '').localeCompare(b.quote_name ?? '');
         break;
       case 'spent':
         cmp = a.accrued_cost - b.accrued_cost;
@@ -210,7 +213,7 @@ function SortTh({ label, sortKey, current, dir, onSort }: {
 
 export function BillingProjectsTable({ label, bps, basePath, emptyMessage, defaultOpen = true, showQuote = false }: {
   label: string;
-  bps: BillingProject[];
+  bps: BpRow[];
   basePath: string;
   emptyMessage: string;
   defaultOpen?: boolean;
@@ -256,14 +259,14 @@ export function BillingProjectsTable({ label, bps, basePath, emptyMessage, defau
                 return (
                   <tr key={bp.billing_project} className={`border-t hover:bg-slate-50 ${low ? 'bg-amber-50' : ''}`}>
                     <td className="p-3">
-                      <a href={`${basePath}/billing_projects/${bp.billing_project}`} className="text-blue-600 hover:underline">
+                      <a href={`${basePath}/billing_projects/${encodeURIComponent(bp.billing_project)}`} className="text-blue-600 hover:underline">
                         {bp.billing_project}
                       </a>
                     </td>
                     {showQuote && (
                       <td className="p-3 text-slate-700">
                         {bp.can_view_quote ? (
-                          <a href={`${basePath}/billing/quotes/${bp.quote_name}`} className="text-blue-600 hover:underline">
+                          <a href={`${basePath}/billing/quotes/${encodeURIComponent(bp.quote_name ?? '')}`} className="text-blue-600 hover:underline">
                             {bp.quote_name}
                           </a>
                         ) : (

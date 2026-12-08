@@ -88,7 +88,8 @@ export interface QuoteSummary {
   pi_name: string | null;
   pm_designee: string | null;
   description: string | null;
-  time_created: string;
+  // Epoch milliseconds.
+  time_created: number;
 }
 
 export interface QuoteManager {
@@ -96,9 +97,12 @@ export interface QuoteManager {
   role: string;
 }
 
+// A billing project as listed in a quote's detail: fewer fields than GET /billing_projects/{name}.
+export type QuoteBillingProject = Pick<BillingProject, 'billing_project' | 'status' | 'limit' | 'accrued_cost' | 'remaining'>;
+
 export interface Quote extends QuoteSummary {
   managers: QuoteManager[];
-  billing_projects: BillingProject[];
+  billing_projects: QuoteBillingProject[];
   billing_role: BillingRole | null;
 }
 
