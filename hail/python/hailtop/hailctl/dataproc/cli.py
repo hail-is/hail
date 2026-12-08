@@ -112,7 +112,10 @@ def start(
     region: Ann[Optional[str], Opt(help='Compute region for the cluster.')] = None,
     zone: ZoneOption = None,
     properties: Ann[Optional[str], Opt(help='Additional configuration properties for the cluster.')] = None,
-    labels: Ann[Optional[str], Opt(help='Comma-separated labels in key=value form for the Dataproc cluster.')] = None,
+    labels: Ann[
+        Optional[str],
+        Opt(help='Comma-separated cluster labels. Defaults to a creator label when gcloud has an active account.'),
+    ] = None,
     metadata: Ann[Optional[str], Opt(help='Comma-separated list of metadata to add: KEY1=VALUE1,KEY2=VALUE2')] = None,
     packages: Ann[
         Optional[str],

@@ -62,3 +62,11 @@ def test_job_labels_do_not_change_script_arguments(gcloud_run):
     separator = command.index("--")
     assert "--labels=team=research,env=test" in command[:separator]
     assert command[separator + 1 :] == ["--labels=script"]
+
+
+def test_job_labels_without_script_arguments(gcloud_run):
+    result = runner.invoke(cli.app, ["submit", "test-cluster", "a-script.py", "--labels=team=research"])
+    assert result.exit_code == 0, result.output
+    command = gcloud_run.call_args.args[0]
+    assert "--labels=team=research" in command
+    assert "--" not in command
