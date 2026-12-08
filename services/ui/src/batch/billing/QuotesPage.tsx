@@ -1,8 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import type { Quote } from '../../shared/batchApi';
 import { createHailApi } from '../../shared/batchApi';
 import { userFacingErrorMessage } from '../../shared/hailApiFetch';
-import { ErrorBanner, QuotesTable } from './shared';
+import { ErrorBanner, QuotesTable, quoteRows, type QuoteRow } from './shared';
 
 interface Props {
   basePath: string;
@@ -134,18 +133,15 @@ function CreateQuoteModal({
 
 export function QuotesPage({ basePath, canCreate }: Props) {
   const api = useRef(createHailApi(basePath)).current;
-  const [quotes, setQuotes] = useState<Quote[] | null>(null);
+  const [quotes, setQuotes] = useState<QuoteRow[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
 
   const fetchData = useCallback(async () => {
     try {
-      const list = await api.getQuotes();
-      const details = await Promise.all(
-        list.map((q) => api.getQuote(q.name))
-      );
-      setQuotes(details);
+      const [list, bps] = await Promise.all([api.getQuotes(), api.getBillingProjects()]);
+      setQuotes(quoteRows(list, bps));
       setError(null);
     } catch (e) {
       setError(userFacingErrorMessage(e));

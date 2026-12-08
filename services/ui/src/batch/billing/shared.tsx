@@ -302,15 +302,24 @@ const QUOTE_SORT_DEFAULT_DIR = new Map<QuoteSortKey, SortDir>([
   ['usage', 'desc'],
 ]);
 
-function totalSpent(q: Quote): number {
-  return (q.billing_projects ?? []).reduce((s, bp) => s + bp.accrued_cost, 0);
+// A quote with the totals over its billing projects.
+export interface QuoteRow extends QuoteSummary {
+  spent: number;
+  allocated: number;
 }
 
-function totalAllocated(q: Quote): number {
-  return (q.billing_projects ?? []).reduce((s, bp) => s + (bp.limit ?? 0), 0);
+export function quoteRows(quotes: QuoteSummary[], bps: BillingProject[]): QuoteRow[] {
+  const totals = new Map<number, { spent: number; allocated: number }>();
+  for (const bp of bps) {
+    const t = totals.get(bp.quote_id) ?? { spent: 0, allocated: 0 };
+    t.spent += bp.accrued_cost;
+    t.allocated += bp.limit ?? 0;
+    totals.set(bp.quote_id, t);
+  }
+  return quotes.map((q) => ({ ...q, spent: 0, allocated: 0, ...totals.get(q.id) }));
 }
 
-function sortQuotes(quotes: Quote[], key: QuoteSortKey, dir: SortDir): Quote[] {
+function sortQuotes(quotes: QuoteRow[], key: QuoteSortKey, dir: SortDir): QuoteRow[] {
   return [...quotes].sort((a, b) => {
     let cmp = 0;
     switch (key) {
@@ -318,8 +327,8 @@ function sortQuotes(quotes: Quote[], key: QuoteSortKey, dir: SortDir): Quote[] {
       case 'cost_object': cmp = a.cost_object.localeCompare(b.cost_object); break;
       case 'pi_name':     cmp = (a.pi_name ?? '').localeCompare(b.pi_name ?? ''); break;
       case 'pm_designee': cmp = (a.pm_designee ?? '').localeCompare(b.pm_designee ?? ''); break;
-      case 'spent':       cmp = totalSpent(a) - totalSpent(b); break;
-      case 'allocated':   cmp = totalAllocated(a) - totalAllocated(b); break;
+      case 'spent':       cmp = a.spent - b.spent; break;
+      case 'allocated':   cmp = a.allocated - b.allocated; break;
       case 'limit':
         if (a.authorized_amount === null && b.authorized_amount === null) cmp = 0;
         else if (a.authorized_amount === null) cmp = 1;
@@ -327,8 +336,8 @@ function sortQuotes(quotes: Quote[], key: QuoteSortKey, dir: SortDir): Quote[] {
         else cmp = a.authorized_amount - b.authorized_amount;
         break;
       case 'usage': {
-        const pA = a.authorized_amount === null ? 0 : pctOf(totalAllocated(a), a.authorized_amount);
-        const pB = b.authorized_amount === null ? 0 : pctOf(totalAllocated(b), b.authorized_amount);
+        const pA = a.authorized_amount === null ? 0 : pctOf(a.allocated, a.authorized_amount);
+        const pB = b.authorized_amount === null ? 0 : pctOf(b.allocated, b.authorized_amount);
         cmp = pA - pB;
         break;
       }
@@ -355,7 +364,7 @@ function QuoteSortTh({ label, sortKey, current, dir, onSort }: {
 
 export function QuotesTable({ label, quotes, basePath, emptyMessage, defaultOpen = true }: {
   label: string;
-  quotes: Quote[];
+  quotes: QuoteRow[];
   basePath: string;
   emptyMessage: string;
   defaultOpen?: boolean;
@@ -399,12 +408,11 @@ export function QuotesTable({ label, quotes, basePath, emptyMessage, defaultOpen
             </thead>
             <tbody>
               {sorted.map((q) => {
-                const spent = totalSpent(q);
-                const allocated = totalAllocated(q);
+                const { spent, allocated } = q;
                 return (
                   <tr key={q.id} className="border-t hover:bg-slate-50">
                     <td className="p-3">
-                      <a href={`${basePath}/billing/quotes/${q.name}`} className="text-blue-600 hover:underline">
+                      <a href={`${basePath}/billing/quotes/${encodeURIComponent(q.name)}`} className="text-blue-600 hover:underline">
                         {q.name}
                       </a>
                     </td>
