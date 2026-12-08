@@ -1,5 +1,6 @@
 import difflib
 from functools import update_wrapper, wraps
+from weakref import ref
 
 import hail as hl
 from hail import ir
@@ -1416,6 +1417,7 @@ def call_stats(call, alleles) -> StructExpression:
     return _agg_func('CallStats', [call], t, init_op_args=[n_alleles])
 
 
+_hist_backend_ref = None
 _bin_idx_f = None
 _result_from_hist_agg_f = None
 
@@ -1464,7 +1466,13 @@ def hist(expr, start, end, bins) -> StructExpression:
     :class:`.StructExpression`
         Struct expression with fields `bin_edges`, `bin_freq`, `n_smaller`, and `n_larger`.
     """
-    global _bin_idx_f, _result_from_hist_agg_f
+    global _hist_backend_ref, _bin_idx_f, _result_from_hist_agg_f
+    backend = Env.backend()
+    if _hist_backend_ref is None or _hist_backend_ref() is not backend:
+        _hist_backend_ref = ref(backend)
+        _bin_idx_f = None
+        _result_from_hist_agg_f = None
+
     if _bin_idx_f is None:
         _bin_idx_f = hl.experimental.define_function(
             lambda s, e, nbins, binsize, v: (
