@@ -32,7 +32,13 @@ Getting Started
 
     hailctl auth login
 
-3. Specify a bucket for Hail to use for temporary intermediate files. In Google Cloud, we recommend
+This signs in to Hail Batch. Access to a Google Cloud Storage bucket still uses
+Google Cloud credentials. For local development with your own Google account,
+run ``gcloud auth application-default login`` if Application Default
+Credentials are not already available. The Google identity must have access to
+the bucket used by the query.
+
+4. Specify a bucket for Hail to use for temporary intermediate files. In Google Cloud, we recommend
    using a bucket with `automatic deletion after a set period of time
    <https://cloud.google.com/storage/docs/lifecycle>`__.
 
@@ -40,7 +46,7 @@ Getting Started
 
     hailctl config set batch/remote_tmpdir gs://my-auto-delete-bucket/hail-query-temporaries
 
-4. Specify a Hail Batch billing project (these are different from Google Cloud projects). Every new
+5. Specify a Hail Batch billing project (these are different from Google Cloud projects). Every new
    user has a trial billing project loaded with 10 USD. The name is available on the `Hail User
    account page <https://auth.hail.is/user>`__.
 
@@ -48,13 +54,13 @@ Getting Started
 
     hailctl config set batch/billing_project my-billing-project
 
-5. Set the default Hail Query backend to ``batch``:
+6. Set the default Hail Query backend to ``batch``:
 
 .. code-block:: text
 
     hailctl config set query/backend batch
 
-6. Now you are ready to `try Hail <../install/try.rst>`__! If you want to switch back to
+7. Now you are ready to `try Hail <../install/try.rst>`__! If you want to switch back to
    Query-on-Spark, run the previous command again with "spark" in place of "batch".
 
 .. _vep_query_on_batch:
