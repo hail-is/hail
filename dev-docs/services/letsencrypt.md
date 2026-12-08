@@ -104,7 +104,7 @@ NAMESPACE=default make -C letsencrypt dry-run
 
 ## Revoking Certificates
 
-Do not revoke while a `letsencrypt` job is running, which happens every day at 14:17 UTC. The revoke pod and
+Do not revoke while a `letsencrypt` job is running, which happens every day at 08:17 UTC. The revoke pod and
 the job's pod both receive challenge requests through the `letsencrypt` Service, so each would see only some
 of them.
 
