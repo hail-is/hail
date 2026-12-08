@@ -33,8 +33,12 @@ export function BillingProjectsPage({ basePath, isGlobalBm, canCreateBp, canCrea
 
   useEffect(() => { void fetchData(); }, [fetchData]);
 
-  const openBps = bps?.filter((bp) => bp.status === 'open') ?? [];
-  const closedBps = bps?.filter((bp) => bp.status === 'closed') ?? [];
+  // Projects created by the batch test suite (see batch/test/billing_projects.py).
+  const isTestBp = (bp: BillingProject) => bp.billing_project.startsWith('__testproject_');
+  const realBps = bps?.filter((bp) => !isTestBp(bp)) ?? [];
+  const testBps = bps?.filter(isTestBp) ?? [];
+  const openBps = realBps.filter((bp) => bp.status === 'open');
+  const closedBps = realBps.filter((bp) => bp.status === 'closed');
 
   return (
     <div>
@@ -81,6 +85,16 @@ export function BillingProjectsPage({ basePath, isGlobalBm, canCreateBp, canCrea
             defaultOpen={false}
             showQuote
           />
+          {testBps.length > 0 && (
+            <BillingProjectsTable
+              label="Test Billing Projects"
+              bps={testBps}
+              basePath={basePath}
+              emptyMessage="No test billing projects."
+              defaultOpen={false}
+              showQuote
+            />
+          )}
         </>
       )}
 

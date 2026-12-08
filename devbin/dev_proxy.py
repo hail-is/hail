@@ -139,6 +139,7 @@ _LOCAL_REACT_ROUTES: list[tuple[str, str, str, str, dict]] = [
     ('batch', 'GET', '/batch/batches', 'batches_react.html', {}),
     ('batch', 'GET', '/batch/batches/{batch_id}', 'batch_react.html', {}),
     ('batch', 'GET', '/batch/batches/{batch_id}/jobs/{job_id}', 'job_react.html', {}),
+    ('batch', 'GET', '/batch/billing', 'billing_react.html', {}),
     ('batch', 'GET', '/batch/billing_projects', 'billing_projects_react.html', {}),
 ]
 
@@ -172,20 +173,32 @@ async def dev_quotes(request: web.Request) -> web.Response:
 @web_security_headers
 async def dev_billing_project(request: web.Request) -> web.Response:
     bp_name = request.match_info['name']
-    return await _render_html(request, 'batch', _FAKE_DEV_USERDATA, 'billing_project_react.html', {
-        'bp_name': bp_name,
-        'billing_role': 'global_bm',
-    })
+    return await _render_html(
+        request,
+        'batch',
+        _FAKE_DEV_USERDATA,
+        'billing_project_react.html',
+        {
+            'bp_name': bp_name,
+            'billing_role': 'global_bm',
+        },
+    )
 
 
 @routes.get('/batch/billing/quotes/{name}')
 @web_security_headers
 async def dev_quote(request: web.Request) -> web.Response:
     quote_name = request.match_info['name']
-    return await _render_html(request, 'batch', _FAKE_DEV_USERDATA, 'quote_react.html', {
-        'quote_name': quote_name,
-        'billing_role': 'global_bm',
-    })
+    return await _render_html(
+        request,
+        'batch',
+        _FAKE_DEV_USERDATA,
+        'quote_react.html',
+        {
+            'quote_name': quote_name,
+            'billing_role': 'global_bm',
+        },
+    )
 
 
 @routes.view('/{service:[^/]+}/api/{route:.*}')
@@ -205,7 +218,8 @@ async def default_proxied_api_route(request: web.Request) -> web.Response:
     forward_headers = {k: v for k, v in request.headers.items() if k.lower() not in _SKIP}
     try:
         async with await backend_client.request(
-            request.method, backend_route,
+            request.method,
+            backend_route,
             headers=forward_headers,
             data=request.content,
             **request_kwargs,
