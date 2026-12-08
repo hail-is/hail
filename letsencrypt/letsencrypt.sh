@@ -1,58 +1,61 @@
-#!/bin/bash
+#!/bin/sh
+# Obtains or renews the certificate named $DOMAIN for the comma-separated names in $DOMAINS,
+# then makes sure the gateway is serving it.
+#
+# The letsencrypt CronJob runs this every day with /etc/letsencrypt on a persistent volume,
+# which holds the ACME account and the certificate. Certbot does nothing unless the
+# certificate is due for renewal or the list of names has changed.
 set -ex
 
-if [ -z "${DRY_RUN+x}" ]
+if [ -n "${DRY_RUN+x}" ]
 then
-    # if DRY_RUN is not set
-    KUBECTL_APPLY='kubectl apply -f -'
-else
-    CERTBOT_FLAGS=--test-cert
-    KUBECTL_APPLY=cat
+    # Run the challenge against the Let's Encrypt staging server. Certbot saves no
+    # certificate.
+    CERTBOT_FLAGS="$CERTBOT_FLAGS --dry-run"
 fi
 
-# A comment for posterity on ssl-dhparams.pem, which used to be managed by this script:
-# 1. This was a pre-generated DH parameter file that was used to speed up the
-# Diffie-Hellman key exchange. 
-# 2. Originally, it was stored in the /opt/certbot/src/certbot/certbot/ssl-dhparams.pem file
-# but it was removed in the updated certbot image we now use.
-# 3. It would be possible to regenerate it (which takes a while) by running the following command:
-# openssl dhparam -out ssl-dhparams.pem 2048
-# 4. We could then store it in the kubernetes secret as ssl-dhparams.pem and it would be
-# automatically mounted and available to the envoy gateway.
-# 5. However, envoy is not using it, so we don't need it, and therefore it was removed from
-# this script and the secret.
-# 6. If we ever need it again, we can:
-#  a. Check whether it exists in the certbot image at /opt/certbot/src/certbot/certbot/ssl-dhparams.pem
-#  b. Otherwise, regenerate it using the above command
-#  c. And then store it in the kubernetes secret as ssl-dhparams.pem
+# The gateway reaches this pod through the letsencrypt Service. Give the new endpoint time
+# to propagate before certbot asks Let's Encrypt to validate.
+sleep 20
 
-certbot certonly --standalone $CERTBOT_FLAGS --key-type ecdsa --elliptic-curve secp384r1 --cert-name $DOMAIN -n --agree-tos -m cseed@broadinstitute.org -d $DOMAINS
+certbot certonly --standalone $CERTBOT_FLAGS \
+        -n \
+        --agree-tos \
+        -m hail-team@broadinstitute.org \
+        --cert-name $DOMAIN \
+        -d $DOMAINS \
+        --keep-until-expiring \
+        --renew-with-new-domains \
+        --key-type ecdsa \
+        --elliptic-curve secp384r1
 
-# https://github.com/certbot/certbot/blob/master/certbot-nginx/certbot_nginx/_internal/tls_configs/options-ssl-nginx.conf
-cat >/options-ssl-nginx.conf <<EOF
-ssl_session_cache shared:le_nginx_SSL:10m;
-ssl_session_timeout 1440m;
-ssl_session_tickets off;
-ssl_protocols TLSv1.2 TLSv1.3;
-ssl_prefer_server_ciphers on;
-ssl_ciphers "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384";
-EOF
+if [ -n "${DRY_RUN+x}" ]
+then
+    echo finished dry run.
+    exit 0
+fi
 
-set +x # do not leak the secrets into the stdout logs
+# Deploy the certificate on every run, not from a certbot deploy hook: certbot exits
+# successfully when a hook fails, and it would not run the hook again until the next
+# renewal. Both steps below change nothing when the cluster already has this certificate,
+# so a run that fails part way is repaired by the next one.
 
-cat | $KUBECTL_APPLY <<EOF
-apiVersion: v1
-kind: Secret
-metadata:
-  name: letsencrypt-config
-  namespace: default
-type: Opaque
-data:
-  fullchain.pem: $(cat /etc/letsencrypt/live/$DOMAIN/fullchain.pem | base64 | tr -d \\n)
-  privkey.pem: $(cat /etc/letsencrypt/live/$DOMAIN/privkey.pem | base64 | tr -d \\n)
-  options-ssl-nginx.conf: $(cat /options-ssl-nginx.conf | base64 | tr -d \\n)
-EOF
+LIVE=/etc/letsencrypt/live/$DOMAIN
 
-set -x
+# The letsencrypt service account may only get and patch this secret, so it must already
+# exist. `make -C letsencrypt deploy` creates it.
+kubectl -n default create secret generic letsencrypt-config \
+        --from-file=fullchain.pem=$LIVE/fullchain.pem \
+        --from-file=privkey.pem=$LIVE/privkey.pem \
+        --dry-run=client \
+        -o yaml \
+    | kubectl -n default apply -f -
+
+# Envoy reads the certificate only when it starts. Changing an annotation on the pod
+# template replaces the gateway pods, as `kubectl rollout restart` does. Setting it to the
+# value it already has does nothing.
+CERT_SHA256=$(sha256sum $LIVE/fullchain.pem | cut -d ' ' -f 1)
+kubectl -n default patch deployment gateway-deployment \
+        -p '{"spec":{"template":{"metadata":{"annotations":{"hail.is/letsencrypt-cert-sha256":"'$CERT_SHA256'"}}}}}'
 
 echo finished updating cert.

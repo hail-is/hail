@@ -84,11 +84,7 @@ Kubernetes retains the previous ReplicaSet so this is instant and zero-downtime.
 
 ### Renewing TLS certificates
 
-See [letsencrypt.md](letsencrypt.md). After updating the `letsencrypt-config` secret, restart
-the gateway pods to pick up the new certificate:
+The `letsencrypt` CronJob renews the certificate, updates the `letsencrypt-config` secret and
+replaces the gateway pods so that they load the new certificate. See [letsencrypt.md](letsencrypt.md).
 
-```bash
-kubectl rollout restart deployment gateway-deployment
-```
-
-This is a pod restart only — it does not change the Envoy image or any config.
+Replacing the pods does not change the Envoy image or any config.

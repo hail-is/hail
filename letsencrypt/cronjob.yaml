@@ -1,0 +1,56 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: letsencrypt
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: letsencrypt
+spec:
+  schedule: "17 8 * * *"  # Every day at 08:17 UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # Let's Encrypt allows five failed validations per name per hour.
+      backoffLimit: 1
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels:
+            # The letsencrypt Service sends the gateway's ACME challenge requests to this pod.
+            app: letsencrypt
+        spec:
+          serviceAccountName: letsencrypt
+          tolerations:
+           - key: preemptible
+             value: "false"
+          containers:
+          - name: letsencrypt
+            image: {{ letsencrypt_image.image }}
+            command:
+              - "/bin/sh"
+              - "/letsencrypt.sh"
+            env:
+              - name: "DOMAIN"
+                value: {{ domain }}
+              - name: "DOMAINS"
+                value: {{ domains }}
+            ports:
+            - containerPort: 80
+            volumeMounts:
+            - name: letsencrypt
+              mountPath: /etc/letsencrypt
+          volumes:
+          - name: letsencrypt
+            persistentVolumeClaim:
+              claimName: letsencrypt
+          restartPolicy: Never
