@@ -139,13 +139,13 @@ function isLowBudget(bp: BillingProject): boolean {
 type BPSortKey = 'name' | 'quote' | 'spent' | 'limit' | 'usage';
 type SortDir = 'asc' | 'desc';
 
-const SORT_DEFAULT_DIR: Record<BPSortKey, SortDir> = {
-  name: 'asc',
-  quote: 'asc',
-  spent: 'desc',
-  limit: 'desc',
-  usage: 'desc',
-};
+const SORT_DEFAULT_DIR = new Map<BPSortKey, SortDir>([
+  ['name', 'asc'],
+  ['quote', 'asc'],
+  ['spent', 'desc'],
+  ['limit', 'desc'],
+  ['usage', 'desc'],
+]);
 
 function sortBps(bps: BillingProject[], key: BPSortKey, dir: SortDir): BillingProject[] {
   return [...bps].sort((a, b) => {
@@ -195,7 +195,7 @@ function SortTh({ label, sortKey, current, dir, onSort }: {
   return (
     <th
       className="text-left p-3 font-medium cursor-pointer select-none hover:bg-slate-100"
-      onClick={() => onSort(sortKey)}
+      onClick={() => { onSort(sortKey); }}
     >
       <div className="flex items-center gap-1">
         {label}
@@ -221,7 +221,7 @@ export function BillingProjectsTable({ label, bps, basePath, emptyMessage, defau
 
   const handleSort = (key: BPSortKey) => {
     if (key === sortKey) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
-    else { setSortKey(key); setSortDir(SORT_DEFAULT_DIR[key]); }
+    else { setSortKey(key); setSortDir(SORT_DEFAULT_DIR.get(key) ?? 'asc'); }
   };
 
   const sorted = sortBps(bps, sortKey, sortDir);
@@ -229,7 +229,7 @@ export function BillingProjectsTable({ label, bps, basePath, emptyMessage, defau
   return (
     <section className="border rounded mb-6">
       <button
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => { setOpen((v) => !v); }}
         className="w-full flex items-center gap-2 bg-slate-100 px-4 py-2 rounded-t text-left hover:bg-slate-200"
       >
         <span className="material-symbols-outlined text-slate-500 text-base">
@@ -290,16 +290,16 @@ export function BillingProjectsTable({ label, bps, basePath, emptyMessage, defau
 
 type QuoteSortKey = 'name' | 'cost_object' | 'pi_name' | 'pm_designee' | 'spent' | 'allocated' | 'limit' | 'usage';
 
-const QUOTE_SORT_DEFAULT_DIR: Record<QuoteSortKey, SortDir> = {
-  name: 'asc',
-  cost_object: 'asc',
-  pi_name: 'asc',
-  pm_designee: 'asc',
-  spent: 'desc',
-  allocated: 'desc',
-  limit: 'desc',
-  usage: 'desc',
-};
+const QUOTE_SORT_DEFAULT_DIR = new Map<QuoteSortKey, SortDir>([
+  ['name', 'asc'],
+  ['cost_object', 'asc'],
+  ['pi_name', 'asc'],
+  ['pm_designee', 'asc'],
+  ['spent', 'desc'],
+  ['allocated', 'desc'],
+  ['limit', 'desc'],
+  ['usage', 'desc'],
+]);
 
 function totalSpent(q: Quote): number {
   return (q.billing_projects ?? []).reduce((s, bp) => s + bp.accrued_cost, 0);
@@ -341,7 +341,7 @@ function QuoteSortTh({ label, sortKey, current, dir, onSort }: {
 }) {
   const active = sortKey === current;
   return (
-    <th className="text-left p-3 font-medium cursor-pointer select-none hover:bg-slate-100" onClick={() => onSort(sortKey)}>
+    <th className="text-left p-3 font-medium cursor-pointer select-none hover:bg-slate-100" onClick={() => { onSort(sortKey); }}>
       <div className="flex items-center gap-1">
         {label}
         <span className="material-symbols-outlined text-sm text-slate-400">
@@ -365,7 +365,7 @@ export function QuotesTable({ label, quotes, basePath, emptyMessage, defaultOpen
 
   const handleSort = (key: QuoteSortKey) => {
     if (key === sortKey) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
-    else { setSortKey(key); setSortDir(QUOTE_SORT_DEFAULT_DIR[key]); }
+    else { setSortKey(key); setSortDir(QUOTE_SORT_DEFAULT_DIR.get(key) ?? 'asc'); }
   };
 
   const sorted = sortQuotes(quotes, sortKey, sortDir);
@@ -373,7 +373,7 @@ export function QuotesTable({ label, quotes, basePath, emptyMessage, defaultOpen
   return (
     <section className="border rounded mb-6">
       <button
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => { setOpen((v) => !v); }}
         className="w-full flex items-center gap-2 bg-slate-100 px-4 py-2 rounded-t text-left hover:bg-slate-200"
       >
         <span className="material-symbols-outlined text-slate-500 text-base">
@@ -499,7 +499,7 @@ export function EditableRow({ label, value, displayValue, canEdit, inputType = '
                 className="border rounded px-2 py-1 w-40 text-sm"
                 value={draft}
                 placeholder={placeholder}
-                onChange={(e) => setDraft(e.target.value)}
+                onChange={(e) => { setDraft(e.target.value); }}
                 autoFocus
               />
             </div>
@@ -572,7 +572,7 @@ export function ConfirmModal({ title, message, confirmLabel = 'Confirm', danger 
           <label className="block text-sm text-slate-600 mb-1">Comment <span className="text-slate-400">(optional)</span></label>
           <textarea
             value={comment}
-            onChange={(e) => setComment(e.target.value)}
+            onChange={(e) => { setComment(e.target.value); }}
             rows={3}
             className="border rounded px-2 py-1 w-full text-sm resize-none"
             placeholder="Reason for this action…"
@@ -679,7 +679,7 @@ export function CreateBpModal({ basePath, fixedQuoteName, onClose, onCreated }: 
           <div>
             <label className="block mb-1 text-slate-600">Name <span className="text-red-500">*</span></label>
             <input
-              type="text" value={name} onChange={(e) => setName(e.target.value)}
+              type="text" value={name} onChange={(e) => { setName(e.target.value); }}
               className="border rounded px-2 py-1 w-full" spellCheck={false} autoCorrect="off" autoFocus
             />
           </div>
@@ -712,7 +712,7 @@ export function CreateBpModal({ basePath, fixedQuoteName, onClose, onCreated }: 
               <input
                 id="create-bp-limit"
                 type="number" min="0" step="0.01" value={limit}
-                onChange={(e) => setLimit(e.target.value)}
+                onChange={(e) => { setLimit(e.target.value); }}
                 className="border rounded px-2 py-1 w-full" placeholder="1.00"
               />
             </div>
@@ -752,9 +752,8 @@ export function CreateBpModal({ basePath, fixedQuoteName, onClose, onCreated }: 
 }
 
 export interface EventLogColumn {
-  key: keyof BillingEvent;
   label: string;
-  render?: (value: BillingEvent[keyof BillingEvent], event: BillingEvent) => ReactNode;
+  render: (event: BillingEvent) => ReactNode;
 }
 
 export function EventLog({ events, columns }: { events: BillingEvent[]; columns: EventLogColumn[] }) {
@@ -767,21 +766,16 @@ export function EventLog({ events, columns }: { events: BillingEvent[]; columns:
         <thead className="sticky top-0 bg-slate-50">
           <tr>
             {columns.map((c) => (
-              <th key={c.key} className="text-left p-2 font-medium">{c.label}</th>
+              <th key={c.label} className="text-left p-2 font-medium">{c.label}</th>
             ))}
           </tr>
         </thead>
         <tbody>
           {events.map((e) => (
             <tr key={e.id} className="border-t hover:bg-slate-50">
-              {columns.map((c) => {
-                const val = e[c.key];
-                return (
-                  <td key={c.key} className="p-2 text-slate-700">
-                    {c.render ? c.render(val, e) : String(val ?? '')}
-                  </td>
-                );
-              })}
+              {columns.map((c) => (
+                <td key={c.label} className="p-2 text-slate-700">{c.render(e)}</td>
+              ))}
             </tr>
           ))}
         </tbody>

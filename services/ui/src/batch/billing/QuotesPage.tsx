@@ -63,21 +63,21 @@ function CreateQuoteModal({
           <div>
             <label className="block mb-1 text-slate-600">Name <span className="text-red-500">*</span></label>
             <input
-              type="text" value={name} onChange={(e) => setName(e.target.value)}
+              type="text" value={name} onChange={(e) => { setName(e.target.value); }}
               className="border rounded px-2 py-1 w-full" spellCheck={false}
             />
           </div>
           <div>
             <label className="block mb-1 text-slate-600">Quote Number</label>
             <input
-              type="text" value={quoteNumber} onChange={(e) => setQuoteNumber(e.target.value)}
+              type="text" value={quoteNumber} onChange={(e) => { setQuoteNumber(e.target.value); }}
               className="border rounded px-2 py-1 w-full" spellCheck={false} placeholder="e.g. Q-2026-001"
             />
           </div>
           <div>
             <label className="block mb-1 text-slate-600">Cost Object <span className="text-red-500">*</span></label>
             <input
-              type="text" value={costObject} onChange={(e) => setCostObject(e.target.value)}
+              type="text" value={costObject} onChange={(e) => { setCostObject(e.target.value); }}
               className="border rounded px-2 py-1 w-full" spellCheck={false}
             />
           </div>
@@ -88,23 +88,23 @@ function CreateQuoteModal({
             <input
               id="create-quote-authorized-amount"
               type="number" min="0" step="0.01" value={authorizedAmount}
-              onChange={(e) => setAuthorizedAmount(e.target.value)}
+              onChange={(e) => { setAuthorizedAmount(e.target.value); }}
               className="border rounded px-2 py-1 w-full" placeholder="e.g. 10000"
             />
           </div>
           <div>
             <label className="block mb-1 text-slate-600">PI Name</label>
-            <input type="text" value={piName} onChange={(e) => setPiName(e.target.value)}
+            <input type="text" value={piName} onChange={(e) => { setPiName(e.target.value); }}
               className="border rounded px-2 py-1 w-full" />
           </div>
           <div>
             <label className="block mb-1 text-slate-600">PM Designee</label>
-            <input type="text" value={pmDesignee} onChange={(e) => setPmDesignee(e.target.value)}
+            <input type="text" value={pmDesignee} onChange={(e) => { setPmDesignee(e.target.value); }}
               className="border rounded px-2 py-1 w-full" />
           </div>
           <div>
             <label className="block mb-1 text-slate-600">Description</label>
-            <input type="text" value={description} onChange={(e) => setDescription(e.target.value)}
+            <input type="text" value={description} onChange={(e) => { setDescription(e.target.value); }}
               className="border rounded px-2 py-1 w-full" />
           </div>
         </div>
@@ -166,7 +166,7 @@ export function QuotesPage({ basePath, canCreate }: Props) {
         </div>
         {canCreate && (
           <button
-            onClick={() => setShowCreate(true)}
+            onClick={() => { setShowCreate(true); }}
             className="bg-blue-600 text-white px-4 py-2 rounded text-sm hover:bg-blue-700"
           >
             New Quote
@@ -203,7 +203,7 @@ export function QuotesPage({ basePath, canCreate }: Props) {
       {showCreate && (
         <CreateQuoteModal
           basePath={basePath}
-          onClose={() => setShowCreate(false)}
+          onClose={() => { setShowCreate(false); }}
           onCreated={() => void fetchData()}
         />
       )}

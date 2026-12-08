@@ -165,7 +165,7 @@ function sortVal(v: string): string | number {
 }
 
 function cmpVals(a: string | number, b: string | number): number {
-  return typeof a === 'number' ? a - (b as number) : (a as string).localeCompare(b as string);
+  return typeof a === 'number' ? a - (b as number) : (a).localeCompare(b as string);
 }
 
 function SortIndicator({ active, dir }: { active: boolean; dir: 'asc' | 'desc' }) {
@@ -176,17 +176,23 @@ function SortIndicator({ active, dir }: { active: boolean; dir: 'asc' | 'desc' }
   );
 }
 
-function SummaryTable({ rows, columns }: { rows: [string, string][]; columns: [string, string] }) {
+function SortableTable({ rows, columns }: { rows: string[][]; columns: string[] }) {
   const [sortCol, setSortCol] = useState(0);
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
 
+  const cell = (row: string[], col: number) => row.at(col) ?? '';
+
   const handleSort = (col: number) => {
     if (sortCol === col) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
-    else { setSortCol(col); setSortDir(rows.length > 0 && typeof sortVal(rows[0][col]) === 'number' ? 'desc' : 'asc'); }
+    else {
+      setSortCol(col);
+      const first = rows.at(0);
+      setSortDir(first !== undefined && typeof sortVal(cell(first, col)) === 'number' ? 'desc' : 'asc');
+    }
   };
 
   const sorted = [...rows].sort((a, b) => {
-    const cmp = cmpVals(sortVal(a[sortCol]), sortVal(b[sortCol]));
+    const cmp = cmpVals(sortVal(cell(a, sortCol)), sortVal(cell(b, sortCol)));
     return sortDir === 'asc' ? cmp : -cmp;
   });
 
@@ -195,55 +201,16 @@ function SummaryTable({ rows, columns }: { rows: [string, string][]; columns: [s
       <thead>
         <tr className="border-b bg-slate-50">
           {columns.map((col, i) => (
-            <th key={col} onClick={() => handleSort(i)} className="text-left p-3 font-medium cursor-pointer select-none hover:bg-slate-100">
+            <th key={col} onClick={() => { handleSort(i); }} className="text-left p-3 font-medium cursor-pointer select-none hover:bg-slate-100">
               <div className="flex items-center gap-1">{col}<SortIndicator active={sortCol === i} dir={sortDir} /></div>
             </th>
           ))}
         </tr>
       </thead>
       <tbody>
-        {sorted.map(([a, b]) => (
-          <tr key={a} className="border-y">
-            <td className="p-2">{a}</td>
-            <td className="p-2">{b}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
-
-function TwoColumnTable({ rows, columns }: { rows: [string, string, string][]; columns: [string, string, string] }) {
-  const [sortCol, setSortCol] = useState(0);
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
-
-  const handleSort = (col: number) => {
-    if (sortCol === col) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
-    else { setSortCol(col); setSortDir(rows.length > 0 && typeof sortVal(rows[0][col]) === 'number' ? 'desc' : 'asc'); }
-  };
-
-  const sorted = [...rows].sort((a, b) => {
-    const cmp = cmpVals(sortVal(a[sortCol]), sortVal(b[sortCol]));
-    return sortDir === 'asc' ? cmp : -cmp;
-  });
-
-  return (
-    <table className="w-full overflow-auto">
-      <thead>
-        <tr className="border-b bg-slate-50">
-          {columns.map((col, i) => (
-            <th key={col} onClick={() => handleSort(i)} className="text-left p-3 font-medium cursor-pointer select-none hover:bg-slate-100">
-              <div className="flex items-center gap-1">{col}<SortIndicator active={sortCol === i} dir={sortDir} /></div>
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {sorted.map(([a, b, c], i) => (
-          <tr key={i} className="border-y">
-            <td className="p-2">{a}</td>
-            <td className="p-2">{b}</td>
-            <td className="p-2">{c}</td>
+        {sorted.map((row) => (
+          <tr key={row.join('\u0000')} className="border-y">
+            {row.map((v, i) => <td key={columns.at(i)} className="p-2">{v}</td>)}
           </tr>
         ))}
       </tbody>
@@ -294,12 +261,12 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
 
   useEffect(() => {
     void fetchData(start, end);
-    fetchJson<unknown[]>(`${basePath}/api/v1alpha/billing_projects`).then((bps) => setBpCount(bps.length)).catch(() => {});
+    fetchJson<unknown[]>(`${basePath}/api/v1alpha/billing_projects`).then((bps) => { setBpCount(bps.length); }).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    fetchJson<Array<{ name: string }>>(`${basePath}/api/v1alpha/quotes`).then((quotes) => {
+    fetchJson<{ name: string }[]>(`${basePath}/api/v1alpha/quotes`).then((quotes) => {
       const names = new Set(quotes.map((q) => q.name));
       setManagedQuoteNames(names);
       if (names.size > 0) {
@@ -391,14 +358,14 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
       URL.revokeObjectURL(url);
       showExportStatus('✓ Done');
     } else {
-      navigator.clipboard.writeText(csv).then(() => showExportStatus('✓ Done')).catch(() => showExportStatus('Failed'));
+      navigator.clipboard.writeText(csv).then(() => { showExportStatus('✓ Done'); }).catch(() => showExportStatus('Failed'));
     }
   };
 
   const showExportStatus = (msg: string) => {
     setExportStatus(msg);
     if (exportStatusTimeout.current) clearTimeout(exportStatusTimeout.current);
-    exportStatusTimeout.current = setTimeout(() => setExportStatus(''), 1500);
+    exportStatusTimeout.current = setTimeout(() => { setExportStatus(''); }, 1500);
   };
 
   const spendContext = mode === 'billing-projects'
@@ -425,7 +392,7 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
                 type="text"
                 required
                 value={start}
-                onChange={(e) => setStart(e.target.value)}
+                onChange={(e) => { setStart(e.target.value); }}
                 placeholder="MM/DD/YYYY"
               />
             </div>
@@ -437,7 +404,7 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
                 name="end"
                 type="text"
                 value={end}
-                onChange={(e) => setEnd(e.target.value)}
+                onChange={(e) => { setEnd(e.target.value); }}
                 placeholder="MM/DD/YYYY (optional)"
               />
             </div>
@@ -468,7 +435,7 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
             {showQuotes && managedQuoteNames !== null && managedQuoteNames.size > 0 && (
               <button
                 type="button"
-                onClick={() => handleModeChange('quotes')}
+                onClick={() => { handleModeChange('quotes'); }}
                 className={`flex-1 px-4 py-2 text-sm hover:cursor-pointer ${mode === 'quotes' ? 'bg-blue-600 text-white' : 'bg-white text-zinc-600 hover:bg-zinc-50'}`}
               >
                 … a quote manager (of {managedQuoteNames.size} quotes)
@@ -477,7 +444,7 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
             {bpCount !== null && bpCount > 0 && (
               <button
                 type="button"
-                onClick={() => handleModeChange('billing-projects')}
+                onClick={() => { handleModeChange('billing-projects'); }}
                 className={`flex-1 px-4 py-2 text-sm border-l border-zinc-300 hover:cursor-pointer ${mode === 'billing-projects' ? 'bg-blue-600 text-white' : 'bg-white text-zinc-600 hover:bg-zinc-50'}`}
               >
                 … a member (of {bpCount} billing projects)
@@ -485,7 +452,7 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
             )}
             <button
               type="button"
-              onClick={() => handleModeChange('just-me')}
+              onClick={() => { handleModeChange('just-me'); }}
               className={`flex-1 px-4 py-2 text-sm border-l border-zinc-300 hover:cursor-pointer ${mode === 'just-me' ? 'bg-blue-600 text-white' : 'bg-white text-zinc-600 hover:bg-zinc-50'}`}
             >
               … just me
@@ -521,23 +488,23 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
 
             <div className="bg-white">
               <div className="flex border-b text-lg flex-wrap items-center">
-                {mode === 'billing-projects' && <TabButton label="By Billing Project" active={tab === 'by-project'} onClick={() => setTab('by-project')} />}
-                {mode === 'billing-projects' && isGlobalBm && <TabButton label="By User" active={tab === 'by-user'} onClick={() => setTab('by-user')} />}
-                {mode === 'billing-projects' && <TabButton label="By Billing Project and User" active={tab === 'by-bp-user'} onClick={() => setTab('by-bp-user')} />}
-                {mode === 'quotes' && <TabButton label="By Quote" active={tab === 'by-quote'} onClick={() => setTab('by-quote')} />}
-                {mode === 'quotes' && <TabButton label="By Quote and Billing Project" active={tab === 'by-quote-bp'} onClick={() => setTab('by-quote-bp')} />}
-                {mode === 'just-me' && <TabButton label="By Billing Project and User" active={tab === 'by-bp-user'} onClick={() => setTab('by-bp-user')} />}
+                {mode === 'billing-projects' && <TabButton label="By Billing Project" active={tab === 'by-project'} onClick={() => { setTab('by-project'); }} />}
+                {mode === 'billing-projects' && isGlobalBm && <TabButton label="By User" active={tab === 'by-user'} onClick={() => { setTab('by-user'); }} />}
+                {mode === 'billing-projects' && <TabButton label="By Billing Project and User" active={tab === 'by-bp-user'} onClick={() => { setTab('by-bp-user'); }} />}
+                {mode === 'quotes' && <TabButton label="By Quote" active={tab === 'by-quote'} onClick={() => { setTab('by-quote'); }} />}
+                {mode === 'quotes' && <TabButton label="By Quote and Billing Project" active={tab === 'by-quote-bp'} onClick={() => { setTab('by-quote-bp'); }} />}
+                {mode === 'just-me' && <TabButton label="By Billing Project and User" active={tab === 'by-bp-user'} onClick={() => { setTab('by-bp-user'); }} />}
                 <div className="ml-auto flex items-center gap-1 px-3 pb-1">
                   {exportStatus && <span className="text-sm text-zinc-400">{exportStatus}</span>}
                   <button
-                    onClick={() => doExport('copy')}
+                    onClick={() => { doExport('copy'); }}
                     title="Copy to clipboard"
                     className="p-2 text-zinc-400 hover:text-zinc-700 hover:cursor-pointer"
                   >
                     <ClipboardIcon />
                   </button>
                   <button
-                    onClick={() => doExport('download')}
+                    onClick={() => { doExport('download'); }}
                     title="Download CSV"
                     className="p-2 text-zinc-400 hover:text-zinc-700 hover:cursor-pointer"
                   >
@@ -546,11 +513,11 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
                 </div>
               </div>
 
-              {tab === 'by-project' && <SummaryTable rows={byProject} columns={['Billing Project', 'Cost']} />}
-              {tab === 'by-user' && <SummaryTable rows={byUser} columns={['User', 'Cost']} />}
-              {tab === 'by-bp-user' && <TwoColumnTable rows={byBpUser} columns={['Billing Project', 'User', 'Cost']} />}
-              {tab === 'by-quote' && <SummaryTable rows={byQuote} columns={['Quote', 'Cost']} />}
-              {tab === 'by-quote-bp' && <TwoColumnTable rows={byQuoteBp} columns={['Quote', 'Billing Project', 'Cost']} />}
+              {tab === 'by-project' && <SortableTable rows={byProject} columns={['Billing Project', 'Cost']} />}
+              {tab === 'by-user' && <SortableTable rows={byUser} columns={['User', 'Cost']} />}
+              {tab === 'by-bp-user' && <SortableTable rows={byBpUser} columns={['Billing Project', 'User', 'Cost']} />}
+              {tab === 'by-quote' && <SortableTable rows={byQuote} columns={['Quote', 'Cost']} />}
+              {tab === 'by-quote-bp' && <SortableTable rows={byQuoteBp} columns={['Quote', 'Billing Project', 'Cost']} />}
             </div>
           </>
         )}

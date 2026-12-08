@@ -45,7 +45,7 @@ export function BillingProjectsPage({ basePath, isGlobalBm, canCreateBp, canCrea
         <div className="flex items-center gap-3">
           {canCreateBp && (
             <button
-              onClick={() => setShowCreate(true)}
+              onClick={() => { setShowCreate(true); }}
               className="bg-blue-600 text-white px-4 py-2 rounded text-sm hover:bg-blue-700"
             >
               New Billing Project
@@ -85,7 +85,7 @@ export function BillingProjectsPage({ basePath, isGlobalBm, canCreateBp, canCrea
       {showCreate && (
         <CreateBpModal
           basePath={basePath}
-          onClose={() => setShowCreate(false)}
+          onClose={() => { setShowCreate(false); }}
           onCreated={() => void fetchData()}
         />
       )}

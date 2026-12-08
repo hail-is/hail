@@ -3,21 +3,21 @@ import type { Quote, BillingEvent } from './api';
 import { fetchJson, apiCall, errorMessage, INTERNAL_QUOTE_NAME } from './api';
 import { fmtDollars, fmtTimestamp } from './fmt';
 import { can } from './permissions';
-import { SectionHeader, ErrorBanner, EditableRow, EventLog, BillingProjectsTable, QuoteBudgetBar, CreateBpModal, ConfirmModal } from './shared';
+import { SectionHeader, ErrorBanner, EditableRow, EventLog, BillingProjectsTable, QuoteBudgetBar, CreateBpModal, ConfirmModal, type EventLogColumn } from './shared';
 
 interface Props {
   basePath: string;
   quoteName: string;
 }
 
-const QUOTE_EVENT_COLUMNS = [
-  { key: 'timestamp' as const, label: 'Time', render: (v: unknown) => <span className="whitespace-nowrap text-slate-500">{fmtTimestamp(v as number)}</span> },
-  { key: 'actor' as const, label: 'Actor' },
-  { key: 'action' as const, label: 'Action' },
-  { key: 'target_user' as const, label: 'Target User' },
-  { key: 'target_project' as const, label: 'Target Project' },
-  { key: 'detail' as const, label: 'Detail' },
-  { key: 'comment' as const, label: 'Comment', render: (v: unknown) => <span className="text-slate-500 italic">{String(v ?? '')}</span> },
+const QUOTE_EVENT_COLUMNS: EventLogColumn[] = [
+  { label: 'Time', render: (e) => <span className="whitespace-nowrap text-slate-500">{fmtTimestamp(e.timestamp)}</span> },
+  { label: 'Actor', render: (e) => e.actor },
+  { label: 'Action', render: (e) => e.action },
+  { label: 'Target User', render: (e) => e.target_user ?? '' },
+  { label: 'Target Project', render: (e) => e.target_project ?? '' },
+  { label: 'Detail', render: (e) => e.detail ?? '' },
+  { label: 'Comment', render: (e) => <span className="text-slate-500 italic">{e.comment ?? ''}</span> },
 ];
 
 
@@ -226,7 +226,7 @@ export function QuotePage({ basePath, quoteName }: Props) {
             <div className="flex items-center gap-2">
               <input
                 type="text" value={addMgrUser}
-                onChange={(e) => setAddMgrUser(e.target.value)}
+                onChange={(e) => { setAddMgrUser(e.target.value); }}
                 placeholder="username" spellCheck={false}
                 autoComplete="off"
                 data-lpignore="true"
@@ -236,7 +236,7 @@ export function QuotePage({ basePath, quoteName }: Props) {
               />
               <select
                 value={addMgrRole}
-                onChange={(e) => setAddMgrRole(e.target.value)}
+                onChange={(e) => { setAddMgrRole(e.target.value); }}
                 className="border rounded px-2 py-1 text-sm"
               >
                 <option value="manager">manager</option>
@@ -266,7 +266,7 @@ export function QuotePage({ basePath, quoteName }: Props) {
           <div className="p-4 flex flex-wrap gap-2">
             {canCreateBp && quote.state === 'open' && (
               <button
-                onClick={() => setShowCreateBp(true)}
+                onClick={() => { setShowCreateBp(true); }}
                 className="bg-blue-600 text-white px-3 py-1.5 rounded text-sm hover:bg-blue-700"
               >
                 Add Billing Project
@@ -274,7 +274,7 @@ export function QuotePage({ basePath, quoteName }: Props) {
             )}
             {canCloseQuote && quote.state === 'open' && (
               <button
-                onClick={() => setShowCloseQuote(true)}
+                onClick={() => { setShowCloseQuote(true); }}
                 className="bg-red-600 text-white px-3 py-1.5 rounded text-sm hover:bg-red-700"
               >
                 Close quote
@@ -282,7 +282,7 @@ export function QuotePage({ basePath, quoteName }: Props) {
             )}
             {canCloseQuote && quote.state === 'closed' && (
               <button
-                onClick={() => setShowReopenQuote(true)}
+                onClick={() => { setShowReopenQuote(true); }}
                 className="bg-green-600 text-white px-3 py-1.5 rounded text-sm hover:bg-green-700"
               >
                 Reopen quote
@@ -311,7 +311,7 @@ export function QuotePage({ basePath, quoteName }: Props) {
         <CreateBpModal
           basePath={basePath}
           fixedQuoteName={quoteName}
-          onClose={() => setShowCreateBp(false)}
+          onClose={() => { setShowCreateBp(false); }}
           onCreated={() => void fetchData()}
         />
       )}
@@ -327,7 +327,7 @@ export function QuotePage({ basePath, quoteName }: Props) {
             setShowCloseQuote(false);
             await fetchData();
           }}
-          onClose={() => setShowCloseQuote(false)}
+          onClose={() => { setShowCloseQuote(false); }}
         />
       )}
 
@@ -341,7 +341,7 @@ export function QuotePage({ basePath, quoteName }: Props) {
             setShowReopenQuote(false);
             await fetchData();
           }}
-          onClose={() => setShowReopenQuote(false)}
+          onClose={() => { setShowReopenQuote(false); }}
         />
       )}
     </div>

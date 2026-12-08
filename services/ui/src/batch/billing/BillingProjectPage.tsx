@@ -3,7 +3,7 @@ import type { BillingProject, BillingEvent, Quote } from './api';
 import { fetchJson, apiCall, errorMessage, INTERNAL_QUOTE_NAME } from './api';
 import { fmtDollars, fmtTimestamp } from './fmt';
 import { can } from './permissions';
-import { SectionHeader, ErrorBanner, EditableRow, EventLog, ConfirmModal, BudgetBar } from './shared';
+import { SectionHeader, ErrorBanner, EditableRow, EventLog, ConfirmModal, BudgetBar, type EventLogColumn } from './shared';
 
 function MoveQuoteModal({ basePath, bpName, currentQuoteName, accruedCost, onClose, onMoved }: {
   basePath: string;
@@ -27,7 +27,7 @@ function MoveQuoteModal({ basePath, bpName, currentQuoteName, accruedCost, onClo
         setQuotes(others);
         if (others.length > 0) setDestQuote(others[0].name);
       })
-      .catch(() => setQuotes([]));
+      .catch(() => { setQuotes([]); });
   }, [basePath, currentQuoteName]);
 
   const handleSubmit = async () => {
@@ -84,7 +84,7 @@ function MoveQuoteModal({ basePath, bpName, currentQuoteName, accruedCost, onClo
                 <input
                   type="checkbox"
                   checked={acknowledged}
-                  onChange={(e) => setAcknowledged(e.target.checked)}
+                  onChange={(e) => { setAcknowledged(e.target.checked); }}
                   className="mt-0.5"
                 />
                 <span>I understand that this billing project&apos;s spend history moves to {destQuote}.</span>
@@ -94,7 +94,7 @@ function MoveQuoteModal({ basePath, bpName, currentQuoteName, accruedCost, onClo
           <div>
             <label className="block mb-1 text-slate-600">Comment <span className="text-slate-400">(optional)</span></label>
             <textarea
-              value={comment} onChange={(e) => setComment(e.target.value)}
+              value={comment} onChange={(e) => { setComment(e.target.value); }}
               rows={3} className="border rounded px-2 py-1 w-full text-sm resize-none"
               placeholder="Reason for moving…"
             />
@@ -124,13 +124,13 @@ interface Props {
   username: string;
 }
 
-const BP_EVENT_COLUMNS = [
-  { key: 'timestamp' as const, label: 'Time', render: (v: unknown) => <span className="whitespace-nowrap text-slate-500">{fmtTimestamp(v as number)}</span> },
-  { key: 'actor' as const, label: 'Actor' },
-  { key: 'action' as const, label: 'Action' },
-  { key: 'target_user' as const, label: 'Target' },
-  { key: 'detail' as const, label: 'Detail' },
-  { key: 'comment' as const, label: 'Comment', render: (v: unknown) => <span className="text-slate-500 italic">{String(v ?? '')}</span> },
+const BP_EVENT_COLUMNS: EventLogColumn[] = [
+  { label: 'Time', render: (e) => <span className="whitespace-nowrap text-slate-500">{fmtTimestamp(e.timestamp)}</span> },
+  { label: 'Actor', render: (e) => e.actor },
+  { label: 'Action', render: (e) => e.action },
+  { label: 'Target', render: (e) => e.target_user ?? '' },
+  { label: 'Detail', render: (e) => e.detail ?? '' },
+  { label: 'Comment', render: (e) => <span className="text-slate-500 italic">{e.comment ?? ''}</span> },
 ];
 
 export function BillingProjectPage({ basePath, bpName, username }: Props) {
@@ -190,7 +190,7 @@ export function BillingProjectPage({ basePath, bpName, username }: Props) {
     setMemberError(null);
     try {
       await apiCall('POST', `${basePath}/api/v1alpha/billing_projects/${encodeURIComponent(bpName)}/users/${encodeURIComponent(username)}/remove`);
-      window.location.href = `${basePath}/billing_projects`;
+      window.location.assign(`${basePath}/billing_projects`);
     } catch (e) {
       setMemberError(errorMessage(e));
     }
@@ -220,7 +220,7 @@ export function BillingProjectPage({ basePath, bpName, username }: Props) {
   if (error) return <ErrorBanner message={error} />;
   if (!bp) return null;
 
-  const billingRole = bp?.billing_role ?? null;
+  const billingRole = bp.billing_role ?? null;
   const canEditLimit = can(billingRole, 'edit_bp_limit');
   const canEditDescription = can(billingRole, 'edit_bp_metadata');
   const canBeUnlimited = bp.quote_name === INTERNAL_QUOTE_NAME && billingRole === 'global_bm';
@@ -356,7 +356,7 @@ export function BillingProjectPage({ basePath, bpName, username }: Props) {
               <input
                 type="text"
                 value={addUser}
-                onChange={(e) => setAddUser(e.target.value)}
+                onChange={(e) => { setAddUser(e.target.value); }}
                 placeholder="username"
                 spellCheck={false}
                 autoComplete="off"
@@ -383,14 +383,14 @@ export function BillingProjectPage({ basePath, bpName, username }: Props) {
           <div className="p-4 flex flex-wrap gap-2">
             {canCloseReopen && (bp.status === 'open' ? (
               <button
-                onClick={() => setModal('close')}
+                onClick={() => { setModal('close'); }}
                 className="bg-red-600 text-white px-3 py-1.5 rounded text-sm hover:bg-red-700"
               >
                 Close billing project
               </button>
             ) : (
               <button
-                onClick={() => setModal('reopen')}
+                onClick={() => { setModal('reopen'); }}
                 className="bg-blue-600 text-white px-3 py-1.5 rounded text-sm hover:bg-blue-700"
               >
                 Reopen billing project
@@ -398,7 +398,7 @@ export function BillingProjectPage({ basePath, bpName, username }: Props) {
             ))}
             {canChangeQuote && (
               <button
-                onClick={() => setModal('move')}
+                onClick={() => { setModal('move'); }}
                 className="border border-slate-300 px-3 py-1.5 rounded text-sm hover:bg-slate-50"
               >
                 Move to another quote
@@ -415,7 +415,7 @@ export function BillingProjectPage({ basePath, bpName, username }: Props) {
           confirmLabel="Close billing project"
           danger
           onConfirm={handleClose}
-          onClose={() => setModal(null)}
+          onClose={() => { setModal(null); }}
         />
       )}
       {modal === 'reopen' && (
@@ -423,7 +423,7 @@ export function BillingProjectPage({ basePath, bpName, username }: Props) {
           title={`Reopen "${bpName}"?`}
           confirmLabel="Reopen billing project"
           onConfirm={handleReopen}
-          onClose={() => setModal(null)}
+          onClose={() => { setModal(null); }}
         />
       )}
       {modal === 'move' && (
@@ -432,7 +432,7 @@ export function BillingProjectPage({ basePath, bpName, username }: Props) {
           bpName={bpName}
           currentQuoteName={bp.quote_name}
           accruedCost={bp.accrued_cost}
-          onClose={() => setModal(null)}
+          onClose={() => { setModal(null); }}
           onMoved={() => void fetchData()}
         />
       )}
