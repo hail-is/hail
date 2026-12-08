@@ -1146,7 +1146,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/BillingProjectListResponse'
+                type: array
+                items:
+                  $ref: '#/components/schemas/BillingProjectResponse'
         '400':
           description: "Invalid status value."
   '/api/v1alpha/billing_projects/{billing_project}':
@@ -3184,14 +3186,6 @@ components:
           enum: ["global_bm", "quote_owner", "quote_manager", "bp_member"]
           nullable: true
           description: "The caller's billing role for this project (only present on the single-project endpoint)"
-
-    BillingProjectListResponse:
-      type: object
-      properties:
-        billing_projects:
-          type: array
-          items:
-            $ref: '#/components/schemas/BillingProjectResponse'
 
     JobAttemptResponse:
       type: object

@@ -1,8 +1,9 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { BarChart, Bar, XAxis, YAxis, ResponsiveContainer } from 'recharts';
-import type { BillingEvent, BillingProject, Quote } from './api';
-import { fetchJson, apiCall, errorMessage, INTERNAL_QUOTE_NAME } from './api';
+import type { BillingEvent, BillingProject, Quote, QuoteSummary } from '../../shared/batchApi';
+import { createHailApi, INTERNAL_QUOTE_NAME } from '../../shared/batchApi';
+import { userFacingErrorMessage } from '../../shared/hailApiFetch';
 import { fmtCost, fmtDollars } from './fmt';
 
 // Percentage of whole used by part, capped at 100. A zero whole (e.g. a $0 limit) counts as full once anything is used.
@@ -478,7 +479,7 @@ export function EditableRow({ label, value, displayValue, canEdit, inputType = '
       await onSave(draft);
       setEditing(false);
     } catch (e) {
-      setError(errorMessage(e));
+      setError(userFacingErrorMessage(e));
     } finally {
       setSaving(false);
     }
@@ -558,7 +559,7 @@ export function ConfirmModal({ title, message, confirmLabel = 'Confirm', danger 
     try {
       await onConfirm(comment);
     } catch (e) {
-      setError(errorMessage(e));
+      setError(userFacingErrorMessage(e));
       setSubmitting(false);
     }
   };
@@ -607,9 +608,10 @@ export function CreateBpModal({ basePath, fixedQuoteName, onClose, onCreated }: 
   onClose: () => void;
   onCreated: () => void;
 }) {
+  const api = useRef(createHailApi(basePath)).current;
   const [name, setName] = useState('');
   const [quoteName, setQuoteName] = useState(fixedQuoteName ?? '');
-  const [quotes, setQuotes] = useState<Quote[] | null>(null);
+  const [quotes, setQuotes] = useState<QuoteSummary[] | null>(null);
   const [selectedQuote, setSelectedQuote] = useState<Quote | null>(null);
   const [limit, setLimit] = useState('');
   const [description, setDescription] = useState('');
@@ -619,18 +621,18 @@ export function CreateBpModal({ basePath, fixedQuoteName, onClose, onCreated }: 
   useEffect(() => {
     if (fixedQuoteName) return;
     // No default selection: the quote a billing project is funded from must be chosen deliberately.
-    fetchJson<Quote[]>(`${basePath}/api/v1alpha/quotes`)
+    api.getQuotes()
       .then((qs) => { setQuotes(qs.filter((q) => q.state === 'open')); })
       .catch(() => { setQuotes([]); });
-  }, [basePath, fixedQuoteName]);
+  }, [api, fixedQuoteName]);
 
   useEffect(() => {
     if (!quoteName) return;
     setSelectedQuote(null);
-    fetchJson<Quote>(`${basePath}/api/v1alpha/quotes/${encodeURIComponent(quoteName)}`)
+    api.getQuote(quoteName)
       .then(setSelectedQuote)
       .catch(() => {});
-  }, [basePath, quoteName]);
+  }, [api, quoteName]);
 
   const allocated = selectedQuote?.billing_projects.reduce((s, bp) => s + (bp.limit ?? 0), 0) ?? 0;
   const maxAvailable = selectedQuote?.authorized_amount !== null && selectedQuote?.authorized_amount !== undefined
@@ -657,7 +659,7 @@ export function CreateBpModal({ basePath, fixedQuoteName, onClose, onCreated }: 
     setSaving(true);
     setError(null);
     try {
-      await apiCall('POST', `${basePath}/api/v1alpha/billing_projects/${encodeURIComponent(name)}/create`, {
+      await api.createBillingProject(name, {
         quote_name: quoteName,
         limit: limitVal,
         description: description || null,
@@ -665,7 +667,7 @@ export function CreateBpModal({ basePath, fixedQuoteName, onClose, onCreated }: 
       onCreated();
       onClose();
     } catch (e) {
-      setError(errorMessage(e));
+      setError(userFacingErrorMessage(e));
     } finally {
       setSaving(false);
     }

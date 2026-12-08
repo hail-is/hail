@@ -53,15 +53,93 @@ export interface BatchJobsPage {
   last_job_id?: number;
 }
 
-export interface BillingProjectInfo {
+// The caller's most privileged billing role on a quote or billing project.
+export type BillingRole = 'global_bm' | 'quote_owner' | 'quote_manager' | 'bp_member';
+
+export interface BillingProject {
   billing_project: string;
+  status: string;
+  // Usernames of the billing project's members.
+  users: string[];
+  // Members plus the managers of the billing project's quote, with their roles
+  // ("<billing_project>:member", "<quote>:owner", "<quote>:manager").
+  user_roles: { user: string; roles: string[] }[];
+  limit: number | null;
+  quote_id: number;
+  quote_name: string;
+  can_view_quote: boolean;
+  remaining: number | null;
   accrued_cost: number;
-  limit?: number | null;
+  description: string | null;
+  // Only present on the single-project endpoint.
+  billing_role?: BillingRole | null;
+}
+
+// The built-in quote that, alone, may have an unlimited authorized amount and unlimited billing projects.
+export const INTERNAL_QUOTE_NAME = 'INTERNAL';
+
+export interface QuoteSummary {
+  id: number;
+  name: string;
+  state: string;
+  quote_number: string | null;
+  cost_object: string;
+  authorized_amount: number | null;
+  pi_name: string | null;
+  pm_designee: string | null;
+  description: string | null;
+  time_created: string;
+}
+
+export interface QuoteManager {
+  user: string;
+  role: string;
+}
+
+export interface Quote extends QuoteSummary {
+  managers: QuoteManager[];
+  billing_projects: BillingProject[];
+  billing_role: BillingRole | null;
+}
+
+export interface BillingEvent {
+  id: number;
+  timestamp: number;
+  actor: string;
+  action: string;
+  target_user: string | null;
+  target_project?: string | null;
+  detail: string | null;
+  comment: string | null;
+}
+
+export interface BillingRecord {
+  billing_project: string;
+  user: string;
+  quote_name: string;
+  total_spent: number;
+}
+
+export type QuoteFields = Partial<Pick<QuoteSummary, 'quote_number' | 'cost_object' | 'pi_name' | 'pm_designee' | 'description'>>
+  & { authorized_amount?: number | 'unlimited' };
+export type BillingProjectFields = Partial<Pick<BillingProject, 'limit' | 'description'>>;
+
+function sendJson(method: string, url: string, body?: object): Promise<void> {
+  if (body === undefined) return hailApiFetchVoid(url, { method });
+  return hailApiFetchVoid(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+}
+
+// An empty audit comment is omitted rather than recorded.
+function commentBody(comment: string): { comment?: string } {
+  return comment ? { comment } : {};
 }
 
 // A small, hand-written mirror of just the endpoints callers actually use — not the batch
 // service's full API surface. Add to this as more pages need more of it.
 export function createHailApi(basePath: string) {
+  const billingProjectUrl = (name: string) => `${basePath}/api/v1alpha/billing_projects/${encodeURIComponent(name)}`;
+  const quoteUrl = (name: string) => `${basePath}/api/v1alpha/quotes/${encodeURIComponent(name)}`;
+
   return {
     // `q` is always sent, even when empty: an absent `q` makes the server substitute its own
     // `user = <me>` default, whereas an empty one means "no filters".
@@ -84,8 +162,34 @@ export function createHailApi(basePath: string) {
       return hailApiFetch<BatchJobsPage>(`${basePath}/api/v2alpha/batches/${batchId}/jobs?${qs}`);
     },
 
-    getBillingProject: (billingProject: string) =>
-      hailApiFetch<BillingProjectInfo>(`${basePath}/api/v1alpha/billing_projects/${encodeURIComponent(billingProject)}`),
+    getBilling: (params: { start: string; end?: string }) => {
+      const search = new URLSearchParams({ start: params.start });
+      if (params.end) search.set('end', params.end);
+      return hailApiFetch<BillingRecord[]>(`${basePath}/api/v1alpha/billing?${search.toString()}`);
+    },
+
+    getBillingProjects: () => hailApiFetch<BillingProject[]>(`${basePath}/api/v1alpha/billing_projects`),
+    getBillingProject: (name: string) => hailApiFetch<BillingProject>(billingProjectUrl(name)),
+    getBillingProjectEvents: (name: string) => hailApiFetch<BillingEvent[]>(`${billingProjectUrl(name)}/events`),
+    createBillingProject: (name: string, body: BillingProjectFields & { quote_name: string }) => sendJson('POST', `${billingProjectUrl(name)}/create`, body),
+    updateBillingProject: (name: string, updates: BillingProjectFields) => sendJson('PATCH', billingProjectUrl(name), updates),
+    addBillingProjectUser: (name: string, user: string) => sendJson('POST', `${billingProjectUrl(name)}/users/${encodeURIComponent(user)}/add`),
+    removeBillingProjectUser: (name: string, user: string) => sendJson('POST', `${billingProjectUrl(name)}/users/${encodeURIComponent(user)}/remove`),
+    closeBillingProject: (name: string, comment: string) => sendJson('POST', `${billingProjectUrl(name)}/close`, commentBody(comment)),
+    reopenBillingProject: (name: string, comment: string) => sendJson('POST', `${billingProjectUrl(name)}/reopen`, commentBody(comment)),
+    // The server requires acknowledging that the billing project's spend history moves with it.
+    changeBillingProjectQuote: (name: string, quoteName: string, comment: string) =>
+      sendJson('POST', `${billingProjectUrl(name)}/change_quote`, { quote_name: quoteName, acknowledge_history_move: true, ...commentBody(comment) }),
+
+    getQuotes: () => hailApiFetch<QuoteSummary[]>(`${basePath}/api/v1alpha/quotes`),
+    getQuote: (name: string) => hailApiFetch<Quote>(quoteUrl(name)),
+    getQuoteEvents: (name: string) => hailApiFetch<BillingEvent[]>(`${quoteUrl(name)}/events`),
+    createQuote: (name: string, body: QuoteFields & { cost_object: string; authorized_amount: number }) => sendJson('POST', quoteUrl(name), body),
+    updateQuote: (name: string, updates: QuoteFields) => sendJson('PATCH', quoteUrl(name), updates),
+    addQuoteManager: (name: string, user: string, role: string) => sendJson('POST', `${quoteUrl(name)}/managers`, { user, role }),
+    removeQuoteManager: (name: string, user: string) => sendJson('DELETE', `${quoteUrl(name)}/managers/${encodeURIComponent(user)}`),
+    closeQuote: (name: string, comment: string) => sendJson('POST', `${quoteUrl(name)}/close`, commentBody(comment)),
+    reopenQuote: (name: string, comment: string) => sendJson('POST', `${quoteUrl(name)}/reopen`, commentBody(comment)),
 
     cancelBatch: (batchId: string) =>
       hailApiFetchVoid(`${basePath}/api/v1alpha/batches/${batchId}/cancel`, { method: 'PATCH' }),

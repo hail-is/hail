@@ -1,6 +1,7 @@
-import { useState, useEffect, useCallback } from 'react';
-import type { Quote } from './api';
-import { fetchJson, apiCall, errorMessage } from './api';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import type { Quote } from '../../shared/batchApi';
+import { createHailApi } from '../../shared/batchApi';
+import { userFacingErrorMessage } from '../../shared/hailApiFetch';
 import { ErrorBanner, QuotesTable } from './shared';
 
 interface Props {
@@ -17,6 +18,7 @@ function CreateQuoteModal({
   onClose: () => void;
   onCreated: () => void;
 }) {
+  const api = useRef(createHailApi(basePath)).current;
   const [name, setName] = useState('');
   const [quoteNumber, setQuoteNumber] = useState('');
   const [costObject, setCostObject] = useState('');
@@ -38,7 +40,7 @@ function CreateQuoteModal({
     setSaving(true);
     setError(null);
     try {
-      await apiCall('POST', `${basePath}/api/v1alpha/quotes/${encodeURIComponent(name)}`, {
+      await api.createQuote(name, {
         quote_number: quoteNumber || null,
         cost_object: costObject,
         authorized_amount: amount,
@@ -49,7 +51,7 @@ function CreateQuoteModal({
       onCreated();
       onClose();
     } catch (e) {
-      setError(errorMessage(e));
+      setError(userFacingErrorMessage(e));
     } finally {
       setSaving(false);
     }
@@ -131,6 +133,7 @@ function CreateQuoteModal({
 
 
 export function QuotesPage({ basePath, canCreate }: Props) {
+  const api = useRef(createHailApi(basePath)).current;
   const [quotes, setQuotes] = useState<Quote[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -138,18 +141,18 @@ export function QuotesPage({ basePath, canCreate }: Props) {
 
   const fetchData = useCallback(async () => {
     try {
-      const list = await fetchJson<Quote[]>(`${basePath}/api/v1alpha/quotes`);
+      const list = await api.getQuotes();
       const details = await Promise.all(
-        list.map((q) => fetchJson<Quote>(`${basePath}/api/v1alpha/quotes/${encodeURIComponent(q.name)}`))
+        list.map((q) => api.getQuote(q.name))
       );
       setQuotes(details);
       setError(null);
     } catch (e) {
-      setError(errorMessage(e));
+      setError(userFacingErrorMessage(e));
     } finally {
       setLoading(false);
     }
-  }, [basePath]);
+  }, [api]);
 
   useEffect(() => { void fetchData(); }, [fetchData]);
 

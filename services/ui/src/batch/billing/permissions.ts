@@ -1,4 +1,4 @@
-export type BillingRole = 'global_bm' | 'quote_owner' | 'quote_manager' | 'bp_member';
+import type { BillingRole } from '../../shared/batchApi';
 
 export type Permission =
   | 'view_quote'

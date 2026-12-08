@@ -1,3 +1,19 @@
+// A non-OK response from a Hail service. `message` names the request, for logs; `reason` is just
+// the server's explanation (aiohttp's "400: <reason>" body, minus the status prefix), for showing
+// to a user.
+export class HailApiError extends Error {
+  constructor(message: string, readonly status: number, readonly reason: string) {
+    super(message);
+    this.name = 'HailApiError';
+  }
+}
+
+// The message to show a user for an error thrown by a call to a Hail service.
+export function userFacingErrorMessage(e: unknown): string {
+  if (e instanceof HailApiError) return e.reason;
+  return e instanceof Error ? e.message : String(e);
+}
+
 // Sends a request to a Hail service API endpoint, attaching the CSRF token (read from the
 // <meta name="csrf"> tag every rendered page carries) for any request that isn't GET/HEAD —
 // the server only enforces it for mutating methods, but it's harmless to have this check the
@@ -15,7 +31,8 @@ async function hailFetch(url: string, init?: RequestInit): Promise<Response> {
   const resp = await fetch(url, { credentials: 'include', ...init, headers });
   if (!resp.ok) {
     const text = await resp.text().catch(() => '');
-    throw new Error(`${method} ${url} failed (HTTP ${resp.status})${text ? `: ${text}` : ''}`);
+    const reason = text.trim().replace(/^\d{3}: /, '') || `HTTP ${resp.status}`;
+    throw new HailApiError(`${method} ${url} failed (HTTP ${resp.status})${text ? `: ${text}` : ''}`, resp.status, reason);
   }
   return resp;
 }

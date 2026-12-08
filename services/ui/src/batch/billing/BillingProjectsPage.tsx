@@ -1,6 +1,7 @@
-import { useState, useEffect, useCallback } from 'react';
-import type { BillingProject } from './api';
-import { fetchJson, errorMessage } from './api';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import type { BillingProject } from '../../shared/batchApi';
+import { createHailApi } from '../../shared/batchApi';
+import { userFacingErrorMessage } from '../../shared/hailApiFetch';
 import { ErrorBanner, BillingProjectsTable, CreateBpModal } from './shared';
 
 interface Props {
@@ -12,6 +13,7 @@ interface Props {
 
 
 export function BillingProjectsPage({ basePath, isGlobalBm, canCreateBp, canCreateQuotes }: Props) {
+  const api = useRef(createHailApi(basePath)).current;
   const [bps, setBps] = useState<BillingProject[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -19,15 +21,15 @@ export function BillingProjectsPage({ basePath, isGlobalBm, canCreateBp, canCrea
 
   const fetchData = useCallback(async () => {
     try {
-      const data = await fetchJson<BillingProject[]>(`${basePath}/api/v1alpha/billing_projects`);
+      const data = await api.getBillingProjects();
       setBps(data);
       setError(null);
     } catch (e) {
-      setError(errorMessage(e));
+      setError(userFacingErrorMessage(e));
     } finally {
       setLoading(false);
     }
-  }, [basePath]);
+  }, [api]);
 
   useEffect(() => { void fetchData(); }, [fetchData]);
 

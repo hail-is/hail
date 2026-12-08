@@ -1,15 +1,9 @@
 import { useState, useRef, useEffect } from 'react';
-import { fetchJson, errorMessage } from './api';
+import type { BillingRecord } from '../../shared/batchApi';
+import { createHailApi } from '../../shared/batchApi';
+import { userFacingErrorMessage } from '../../shared/hailApiFetch';
 import { fmtCost } from './fmt';
 import { ErrorBanner } from './shared';
-
-interface BillingRecord {
-  billing_project: string;
-  user: string;
-  quote_name: string;
-  total_spent: number;
-}
-
 
 type Tab = 'by-project' | 'by-user' | 'by-bp-user' | 'by-quote' | 'by-quote-bp';
 type Mode = 'billing-projects' | 'quotes' | 'just-me';
@@ -219,6 +213,7 @@ function SortableTable({ rows, columns }: { rows: string[][]; columns: string[] 
 }
 
 export function BillingPage({ basePath, isGlobalBm, username, initialStart, initialEnd }: Props) {
+  const api = useRef(createHailApi(basePath)).current;
   const initialStartVal = initialStart || firstOfMonthMmDdYyyy();
   const [start, setStart] = useState(initialStartVal);
   const [end, setEnd] = useState(initialEnd);
@@ -245,15 +240,13 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
     setLoading(true);
     setError(null);
     setRecords(null);
-    const params = new URLSearchParams({ start: startVal });
-    if (endVal) params.set('end', endVal);
     try {
-      const data = await fetchJson<BillingRecord[]>(`${basePath}/api/v1alpha/billing?${params}`);
+      const data = await api.getBilling({ start: startVal, end: endVal });
       setRecords(data);
       setAppliedStart(startVal);
       setAppliedEnd(endVal);
     } catch (e) {
-      setError(errorMessage(e));
+      setError(userFacingErrorMessage(e));
     } finally {
       setLoading(false);
     }
@@ -261,12 +254,12 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
 
   useEffect(() => {
     void fetchData(start, end);
-    fetchJson<unknown[]>(`${basePath}/api/v1alpha/billing_projects`).then((bps) => { setBpCount(bps.length); }).catch(() => {});
+    api.getBillingProjects().then((bps) => { setBpCount(bps.length); }).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    fetchJson<{ name: string }[]>(`${basePath}/api/v1alpha/quotes`).then((quotes) => {
+    api.getQuotes().then((quotes) => {
       const names = new Set(quotes.map((q) => q.name));
       setManagedQuoteNames(names);
       if (names.size > 0) {

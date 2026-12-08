@@ -1,6 +1,7 @@
-import { useState, useEffect, useCallback } from 'react';
-import type { BillingProject, BillingEvent, Quote } from './api';
-import { fetchJson, apiCall, errorMessage, INTERNAL_QUOTE_NAME } from './api';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import type { BillingProject, BillingProjectFields, BillingEvent, QuoteSummary } from '../../shared/batchApi';
+import { createHailApi, INTERNAL_QUOTE_NAME } from '../../shared/batchApi';
+import { userFacingErrorMessage } from '../../shared/hailApiFetch';
 import { fmtDollars, fmtTimestamp } from './fmt';
 import { can } from './permissions';
 import { SectionHeader, ErrorBanner, EditableRow, EventLog, ConfirmModal, BudgetBar, type EventLogColumn } from './shared';
@@ -13,7 +14,8 @@ function MoveQuoteModal({ basePath, bpName, currentQuoteName, accruedCost, onClo
   onClose: () => void;
   onMoved: () => void;
 }) {
-  const [quotes, setQuotes] = useState<Quote[] | null>(null);
+  const api = useRef(createHailApi(basePath)).current;
+  const [quotes, setQuotes] = useState<QuoteSummary[] | null>(null);
   const [destQuote, setDestQuote] = useState('');
   const [acknowledged, setAcknowledged] = useState(false);
   const [comment, setComment] = useState('');
@@ -21,29 +23,25 @@ function MoveQuoteModal({ basePath, bpName, currentQuoteName, accruedCost, onClo
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    fetchJson<Quote[]>(`${basePath}/api/v1alpha/quotes`)
+    api.getQuotes()
       .then((qs) => {
         const others = qs.filter((q) => q.name !== currentQuoteName);
         setQuotes(others);
         if (others.length > 0) setDestQuote(others[0].name);
       })
       .catch(() => { setQuotes([]); });
-  }, [basePath, currentQuoteName]);
+  }, [api, currentQuoteName]);
 
   const handleSubmit = async () => {
     if (!destQuote) { setError('Select a destination quote.'); return; }
     setSaving(true);
     setError(null);
     try {
-      await apiCall('POST', `${basePath}/api/v1alpha/billing_projects/${encodeURIComponent(bpName)}/change_quote`, {
-        quote_name: destQuote,
-        acknowledge_history_move: true,
-        comment: comment || undefined,
-      });
+      await api.changeBillingProjectQuote(bpName, destQuote, comment);
       onMoved();
       onClose();
     } catch (e) {
-      setError(errorMessage(e));
+      setError(userFacingErrorMessage(e));
     } finally {
       setSaving(false);
     }
@@ -134,6 +132,7 @@ const BP_EVENT_COLUMNS: EventLogColumn[] = [
 ];
 
 export function BillingProjectPage({ basePath, bpName, username }: Props) {
+  const api = useRef(createHailApi(basePath)).current;
   const [bp, setBp] = useState<BillingProject | null>(null);
   const [events, setEvents] = useState<BillingEvent[]>([]);
   const [loading, setLoading] = useState(true);
@@ -145,43 +144,43 @@ export function BillingProjectPage({ basePath, bpName, username }: Props) {
   const fetchData = useCallback(async () => {
     try {
       const [bpData, evData] = await Promise.all([
-        fetchJson<BillingProject>(`${basePath}/api/v1alpha/billing_projects/${encodeURIComponent(bpName)}`),
-        fetchJson<BillingEvent[]>(`${basePath}/api/v1alpha/billing_projects/${encodeURIComponent(bpName)}/events`),
+        api.getBillingProject(bpName),
+        api.getBillingProjectEvents(bpName),
       ]);
       setBp(bpData);
       setEvents(evData);
       setError(null);
     } catch (e) {
-      setError(errorMessage(e));
+      setError(userFacingErrorMessage(e));
     } finally {
       setLoading(false);
     }
-  }, [basePath, bpName]);
+  }, [api, bpName]);
 
   useEffect(() => { void fetchData(); }, [fetchData]);
 
-  const patch = async (updates: object) => {
-    await apiCall('PATCH', `${basePath}/api/v1alpha/billing_projects/${encodeURIComponent(bpName)}`, updates);
+  const patch = async (updates: BillingProjectFields) => {
+    await api.updateBillingProject(bpName, updates);
     await fetchData();
   };
 
   const handleClose = async (comment: string) => {
-    await apiCall('POST', `${basePath}/api/v1alpha/billing_projects/${encodeURIComponent(bpName)}/close`, { comment: comment || undefined });
+    await api.closeBillingProject(bpName, comment);
     window.location.reload();
   };
 
   const handleReopen = async (comment: string) => {
-    await apiCall('POST', `${basePath}/api/v1alpha/billing_projects/${encodeURIComponent(bpName)}/reopen`, { comment: comment || undefined });
+    await api.reopenBillingProject(bpName, comment);
     window.location.reload();
   };
 
   const removeMember = async (user: string) => {
     setMemberError(null);
     try {
-      await apiCall('POST', `${basePath}/api/v1alpha/billing_projects/${encodeURIComponent(bpName)}/users/${encodeURIComponent(user)}/remove`);
+      await api.removeBillingProjectUser(bpName, user);
       await fetchData();
     } catch (e) {
-      setMemberError(errorMessage(e));
+      setMemberError(userFacingErrorMessage(e));
     }
   };
 
@@ -189,10 +188,10 @@ export function BillingProjectPage({ basePath, bpName, username }: Props) {
     if (!window.confirm(`Leave billing project ${bpName}? You will no longer be able to submit jobs to it.`)) return;
     setMemberError(null);
     try {
-      await apiCall('POST', `${basePath}/api/v1alpha/billing_projects/${encodeURIComponent(bpName)}/users/${encodeURIComponent(username)}/remove`);
+      await api.removeBillingProjectUser(bpName, username);
       window.location.assign(`${basePath}/billing_projects`);
     } catch (e) {
-      setMemberError(errorMessage(e));
+      setMemberError(userFacingErrorMessage(e));
     }
   };
 
@@ -201,11 +200,11 @@ export function BillingProjectPage({ basePath, bpName, username }: Props) {
     if (!u) return;
     setMemberError(null);
     try {
-      await apiCall('POST', `${basePath}/api/v1alpha/billing_projects/${encodeURIComponent(bpName)}/users/${encodeURIComponent(u)}/add`);
+      await api.addBillingProjectUser(bpName, u);
       setAddUser('');
       await fetchData();
     } catch (e) {
-      setMemberError(errorMessage(e));
+      setMemberError(userFacingErrorMessage(e));
     }
   };
 

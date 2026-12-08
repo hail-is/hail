@@ -1,6 +1,7 @@
-import { useState, useEffect, useCallback } from 'react';
-import type { Quote, BillingEvent } from './api';
-import { fetchJson, apiCall, errorMessage, INTERNAL_QUOTE_NAME } from './api';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import type { Quote, QuoteFields, BillingEvent } from '../../shared/batchApi';
+import { createHailApi, INTERNAL_QUOTE_NAME } from '../../shared/batchApi';
+import { userFacingErrorMessage } from '../../shared/hailApiFetch';
 import { fmtDollars, fmtTimestamp } from './fmt';
 import { can } from './permissions';
 import { SectionHeader, ErrorBanner, EditableRow, EventLog, BillingProjectsTable, QuoteBudgetBar, CreateBpModal, ConfirmModal, type EventLogColumn } from './shared';
@@ -23,6 +24,7 @@ const QUOTE_EVENT_COLUMNS: EventLogColumn[] = [
 
 
 export function QuotePage({ basePath, quoteName }: Props) {
+  const api = useRef(createHailApi(basePath)).current;
   const [quote, setQuote] = useState<Quote | null>(null);
   const [events, setEvents] = useState<BillingEvent[]>([]);
   const [loading, setLoading] = useState(true);
@@ -37,33 +39,33 @@ export function QuotePage({ basePath, quoteName }: Props) {
   const fetchData = useCallback(async () => {
     try {
       const [q, ev] = await Promise.all([
-        fetchJson<Quote>(`${basePath}/api/v1alpha/quotes/${encodeURIComponent(quoteName)}`),
-        fetchJson<BillingEvent[]>(`${basePath}/api/v1alpha/quotes/${encodeURIComponent(quoteName)}/events`),
+        api.getQuote(quoteName),
+        api.getQuoteEvents(quoteName),
       ]);
       setQuote(q);
       setEvents(ev);
       setError(null);
     } catch (e) {
-      setError(errorMessage(e));
+      setError(userFacingErrorMessage(e));
     } finally {
       setLoading(false);
     }
-  }, [basePath, quoteName]);
+  }, [api, quoteName]);
 
   useEffect(() => { void fetchData(); }, [fetchData]);
 
-  const patch = async (updates: object) => {
-    await apiCall('PATCH', `${basePath}/api/v1alpha/quotes/${encodeURIComponent(quoteName)}`, updates);
+  const patch = async (updates: QuoteFields) => {
+    await api.updateQuote(quoteName, updates);
     await fetchData();
   };
 
   const removeManager = async (user: string) => {
     setMgrError(null);
     try {
-      await apiCall('DELETE', `${basePath}/api/v1alpha/quotes/${encodeURIComponent(quoteName)}/managers/${encodeURIComponent(user)}`);
+      await api.removeQuoteManager(quoteName, user);
       await fetchData();
     } catch (e) {
-      setMgrError(errorMessage(e));
+      setMgrError(userFacingErrorMessage(e));
     }
   };
 
@@ -72,13 +74,11 @@ export function QuotePage({ basePath, quoteName }: Props) {
     if (!u) return;
     setMgrError(null);
     try {
-      await apiCall('POST', `${basePath}/api/v1alpha/quotes/${encodeURIComponent(quoteName)}/managers`, {
-        user: u, role: addMgrRole,
-      });
+      await api.addQuoteManager(quoteName, u, addMgrRole);
       setAddMgrUser('');
       await fetchData();
     } catch (e) {
-      setMgrError(errorMessage(e));
+      setMgrError(userFacingErrorMessage(e));
     }
   };
 
@@ -323,7 +323,7 @@ export function QuotePage({ basePath, quoteName }: Props) {
           confirmLabel="Close quote"
           danger
           onConfirm={async (comment) => {
-            await apiCall('POST', `${basePath}/api/v1alpha/quotes/${encodeURIComponent(quoteName)}/close`, { comment: comment || undefined });
+            await api.closeQuote(quoteName, comment);
             setShowCloseQuote(false);
             await fetchData();
           }}
@@ -337,7 +337,7 @@ export function QuotePage({ basePath, quoteName }: Props) {
           message="Reopening will allow new billing projects to be created under this quote."
           confirmLabel="Reopen quote"
           onConfirm={async (comment) => {
-            await apiCall('POST', `${basePath}/api/v1alpha/quotes/${encodeURIComponent(quoteName)}/reopen`, { comment: comment || undefined });
+            await api.reopenQuote(quoteName, comment);
             setShowReopenQuote(false);
             await fetchData();
           }}
