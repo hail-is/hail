@@ -50,11 +50,18 @@ See [Connecting Docker to Container Registry Credentials](connecting_docker_to_c
 
 After setting the `kubectl` context to the appropriate cluster, clean the
 `letsencrypt-image` and `pushed-private-letsencrypt-image` files left by make. The image is rebuilt
-automatically when files in `letsencrypt/` change, but cleaning also picks up the latest `certbot/certbot`
-base image.
+automatically when files in `letsencrypt/` change, but cleaning forces a rebuild, which pulls the latest
+`certbot/certbot` base image.
 
 ```
 make clean-image-targets
+```
+
+Note the serial of the current certificate:
+
+```
+kubectl -n default get secret letsencrypt-config -o jsonpath='{.data.fullchain\.pem}' \
+  | base64 -d | openssl x509 -noout -serial
 ```
 
 Update the `letsencrypt-config` secret:
@@ -63,12 +70,12 @@ Update the `letsencrypt-config` secret:
 NAMESPACE=default make -C letsencrypt run
 ```
 
-Check the new certificate in the secret before restarting the gateway. Expect today's `Not Before`, and
-`NIST CURVE: P-384`:
+Check the new certificate in the secret before restarting the gateway. Expect a different serial from
+the one you noted, a `Not After` about 90 days out, and `NIST CURVE: P-384`:
 
 ```
 kubectl -n default get secret letsencrypt-config -o jsonpath='{.data.fullchain\.pem}' \
-  | base64 -d | openssl x509 -noout -serial -dates -text | grep -E 'Serial|Not (Before|After)|NIST CURVE'
+  | base64 -d | openssl x509 -noout -serial -dates -text | grep -E 'serial|Not (Before|After)|NIST CURVE'
 ```
 
 Restart your gateway pods without downtime. When the restart they load the new certificate:
