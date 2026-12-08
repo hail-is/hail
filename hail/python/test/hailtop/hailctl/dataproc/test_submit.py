@@ -51,3 +51,14 @@ def test_gcloud_configuration(gcloud_run):
     runner.invoke(cli.app, ['submit', 'test-cluster', 'a-script.py', '--gcloud_configuration=some-config'])
     assert "--" not in gcloud_run.call_args[0][0]  # make sure arg is passed to gcloud and not job
     assert "--configuration=some-config" in gcloud_run.call_args[0][0]
+
+
+def test_job_labels_do_not_change_script_arguments(gcloud_run):
+    result = runner.invoke(
+        cli.app, ["submit", "test-cluster", "a-script.py", "--labels=team=research,env=test", "--", "--labels=script"]
+    )
+    assert result.exit_code == 0, result.output
+    command = gcloud_run.call_args.args[0]
+    separator = command.index("--")
+    assert "--labels=team=research,env=test" in command[:separator]
+    assert command[separator + 1 :] == ["--labels=script"]

@@ -75,6 +75,7 @@ def start(
     requester_pays_allow_annotation_db: bool,
     debug_mode: bool,
     beta: bool,
+    labels: Optional[str] = None,
 ):
     conf = ClusterConfig()
     conf.extend_flag('image-version', IMAGE_VERSION)
@@ -277,7 +278,9 @@ def start(
 
     account = gcloud.get_config("account")
     if account:
-        conf.flags['labels'] = 'creator=' + re.sub(r'[^0-9a-z_\-]', '_', account.lower())[:63]
+        conf.extend_flag('labels', {'creator': re.sub(r'[^0-9a-z_\-]', '_', account.lower())[:63]})
+    if labels:
+        conf.parse_and_extend('labels', labels)
 
     # rewrite metadata and properties to escape them
     conf.flags['metadata'] = '^|||^' + '|||'.join(f'{k}={v}' for k, v in conf.flags['metadata'].items())
