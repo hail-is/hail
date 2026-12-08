@@ -121,6 +121,17 @@ fundamental differences, however:
     index 2 is **T**. Local alleles make it possible to keep the data small to
     match its inherent information content.
 
+Densifying entries and expanding allele arrays
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+:func:`.to_dense_mt` expands the reference blocks into sample entries at the
+variant loci. It does not expand local allele arrays such as ``LAD`` and
+``LPL`` to match every allele in the row. Use :func:`.local_to_global` for an
+allele-indexed array when a downstream method requires that representation,
+or :func:`.lgt_to_gt` to convert a local genotype call. Filling in sample
+entries increases the number of entries, while expanding allele arrays
+increases the size of individual entries at multiallelic sites.
+
 Component tables
 ^^^^^^^^^^^^^^^^
 
