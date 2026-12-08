@@ -17,23 +17,23 @@ def output(command: List[str]) -> str:
     return subprocess.check_output(["gcloud", *command]).decode()
 
 
-def get_machine_type_info(machine_type: str) -> Tuple[int, float]:
+def get_machine_type_info(machine_type: str, configuration: Optional[str] = None) -> Tuple[int, float]:
     """Get the vCPU count and advertised memory (GiB) of a machine type."""
     custom = CUSTOM_MACHINE_TYPE.fullmatch(machine_type)
     if custom:
         return int(custom.group(1)), int(custom.group(2)) / 1024
-    output = subprocess.check_output(
-        [
-            "gcloud",
-            "compute",
-            "machine-types",
-            "list",
-            f"--filter=name={machine_type}",
-            "--limit=1",
-            "--format=json",
-        ],
-        stderr=subprocess.DEVNULL,
-    )
+    command = [
+        "gcloud",
+        "compute",
+        "machine-types",
+        "list",
+        f"--filter=name={machine_type}",
+        "--limit=1",
+        "--format=json",
+    ]
+    if configuration:
+        command.append(f"--configuration={configuration}")
+    output = subprocess.check_output(command, stderr=subprocess.DEVNULL)
     machine_types = json.loads(output)
     if not machine_types:
         raise RuntimeError(f"machine type '{machine_type}' not found")
@@ -43,7 +43,7 @@ def get_machine_type_info(machine_type: str) -> Tuple[int, float]:
 def get_config(setting: str, configuration: Optional[str] = None) -> Optional[str]:
     """Get a value from the selected gcloud configuration."""
     command = ["gcloud", "config", "get-value", setting]
-    if configuration is not None:
+    if configuration:
         command.append(f"--configuration={configuration}")
     try:
         return subprocess.check_output(command, stderr=subprocess.DEVNULL).decode().strip()

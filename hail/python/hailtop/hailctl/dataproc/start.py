@@ -196,7 +196,7 @@ def start(
         jvm_heap_size = actual_available_memory_gib * memory_fraction
         return int(jvm_heap_size)
 
-    _, master_memory_gib = gcloud.get_machine_type_info(master_machine_type)
+    _, master_memory_gib = gcloud.get_machine_type_info(master_machine_type, configuration=configuration)
     conf.extend_flag(
         'properties',
         {"spark:spark.driver.memory": f"{jvm_heap_size_gib(master_memory_gib, master_memory_fraction)}g"},
@@ -212,7 +212,7 @@ def start(
     conf.flags['worker-machine-type'] = worker_machine_type
 
     if not no_off_heap_memory:
-        cores_per_machine, worker_memory = gcloud.get_machine_type_info(worker_machine_type)
+        cores_per_machine, worker_memory = gcloud.get_machine_type_info(worker_machine_type, configuration=configuration)
 
         # A Google support engineer recommended the strategy of passing the YARN
         # config params, and the default value of 95% of machine memory to give to YARN.
@@ -323,6 +323,8 @@ def start(
             add_tags_command.append(f"--project={project}")
         if zone:
             add_tags_command.append(f"--zone={zone}")
+        if configuration:
+            add_tags_command.append(f"--configuration={configuration}")
 
         print('gcloud ' + ' '.join(add_tags_command))
         if not dry_run:

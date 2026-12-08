@@ -50,13 +50,13 @@ def patch_gcloud(monkeypatch, gcloud_run, gcloud_output, gcloud_config, machine_
     )
 
     def mock_gcloud_get_config(setting, configuration=None):
-        if configuration is not None:
+        if configuration:
             return gcloud_config.get("configurations", {}).get(configuration, {}).get(setting)
         return gcloud_config.get(setting)
 
     monkeypatch.setattr("hailtop.hailctl.dataproc.gcloud.get_config", mock_gcloud_get_config)
 
-    def mock_get_machine_type_info(machine_type):
+    def mock_get_machine_type_info(machine_type, configuration=None):
         return machine_type_info[machine_type]
 
     monkeypatch.setattr("hailtop.hailctl.dataproc.gcloud.get_machine_type_info", mock_get_machine_type_info)
