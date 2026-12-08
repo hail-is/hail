@@ -40,14 +40,13 @@ def get_machine_type_info(machine_type: str) -> Tuple[int, float]:
     return machine_types[0]["guestCpus"], machine_types[0]["memoryMb"] / 1024
 
 
-def get_config(setting: str) -> Optional[str]:
-    """Get a gcloud configuration value."""
+def get_config(setting: str, configuration: Optional[str] = None) -> Optional[str]:
+    """Get a value from the selected gcloud configuration."""
+    command = ["gcloud", "config", "get-value", setting]
+    if configuration is not None:
+        command.append(f"--configuration={configuration}")
     try:
-        return (
-            subprocess.check_output(["gcloud", "config", "get-value", setting], stderr=subprocess.DEVNULL)
-            .decode()
-            .strip()
-        )
+        return subprocess.check_output(command, stderr=subprocess.DEVNULL).decode().strip()
     except subprocess.CalledProcessError as e:
         print(f"Warning: could not run 'gcloud config get-value {setting}': {e.output.decode}", file=sys.stderr)
         return None

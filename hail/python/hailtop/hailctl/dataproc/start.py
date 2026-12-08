@@ -126,7 +126,7 @@ def start(
             )
 
         # Need to pick requester pays project.
-        requester_pays_project = project if project else gcloud.get_config("project")
+        requester_pays_project = project if project else gcloud.get_config("project", configuration=configuration)
 
         conf.extend_flag(
             "properties",
@@ -140,7 +140,7 @@ def start(
     if region:
         project_region = region
     else:
-        maybe_project_region = gcloud.get_config("dataproc/region")
+        maybe_project_region = gcloud.get_config("dataproc/region", configuration=configuration)
         if not maybe_project_region:
             raise RuntimeError(
                 "Could not determine dataproc region. Use --region argument to hailctl, or use `gcloud config set dataproc/region <my-region>` to set a default."
@@ -275,7 +275,7 @@ def start(
     if scopes:
         conf.flags['scopes'] = scopes
 
-    account = gcloud.get_config("account")
+    account = gcloud.get_config("account", configuration=configuration)
     if account:
         conf.flags['labels'] = 'creator=' + re.sub(r'[^0-9a-z_\-]', '_', account.lower())[:63]
 

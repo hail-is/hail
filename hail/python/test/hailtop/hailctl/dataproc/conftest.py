@@ -49,8 +49,10 @@ def patch_gcloud(monkeypatch, gcloud_run, gcloud_output, gcloud_config, machine_
         "hailtop.hailctl.dataproc.gcloud.get_version", Mock(return_value=MINIMUM_REQUIRED_GCLOUD_VERSION)
     )
 
-    def mock_gcloud_get_config(setting):
-        return gcloud_config.get(setting, None)
+    def mock_gcloud_get_config(setting, configuration=None):
+        if configuration is not None:
+            return gcloud_config.get("configurations", {}).get(configuration, {}).get(setting)
+        return gcloud_config.get(setting)
 
     monkeypatch.setattr("hailtop.hailctl.dataproc.gcloud.get_config", mock_gcloud_get_config)
 
