@@ -11,7 +11,7 @@ rules:
 - apiGroups: [""]
   resources: ["secrets"]
   resourceNames: ["letsencrypt-config"]
-  verbs: ["get", "update", "patch"]
+  verbs: ["get", "patch"]
 ---
 kind: RoleBinding
 apiVersion: rbac.authorization.k8s.io/v1
