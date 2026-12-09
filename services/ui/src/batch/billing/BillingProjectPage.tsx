@@ -53,13 +53,14 @@ function MoveQuoteModal({ basePath, bpName, currentQuoteName, accruedCost, onClo
         <h2 className="text-xl font-light mb-4">Move to another quote</h2>
         <div className="space-y-3 text-sm">
           <div>
-            <label className="block mb-1 text-slate-600">Destination quote <span className="text-red-500">*</span></label>
+            <label htmlFor="move-quote-destination" className="block mb-1 text-slate-600">Destination quote <span className="text-red-500">*</span></label>
             {quotes === null ? (
               <span className="text-slate-400 text-xs">Loading…</span>
             ) : quotes.length === 0 ? (
               <span className="text-slate-500 text-xs">No other quotes available.</span>
             ) : (
               <select
+                id="move-quote-destination"
                 value={destQuote}
                 onChange={(e) => { setDestQuote(e.target.value); setAcknowledged(false); }}
                 className="border rounded px-2 py-1 w-full"
@@ -90,8 +91,9 @@ function MoveQuoteModal({ basePath, bpName, currentQuoteName, accruedCost, onClo
             </div>
           )}
           <div>
-            <label className="block mb-1 text-slate-600">Comment <span className="text-slate-400">(optional)</span></label>
+            <label htmlFor="move-quote-comment" className="block mb-1 text-slate-600">Comment <span className="text-slate-400">(optional)</span></label>
             <textarea
+              id="move-quote-comment"
               value={comment} onChange={(e) => { setComment(e.target.value); }}
               rows={3} className="border rounded px-2 py-1 w-full text-sm resize-none"
               placeholder="Reason for moving…"
@@ -100,10 +102,10 @@ function MoveQuoteModal({ basePath, bpName, currentQuoteName, accruedCost, onClo
         </div>
         {error && <div className="text-red-600 text-xs mt-2">{error}</div>}
         <div className="flex justify-end gap-2 mt-4">
-          <button onClick={onClose} className="border border-gray-300 px-3 py-1.5 rounded text-sm hover:bg-slate-50">
+          <button type="button" onClick={onClose} className="border border-gray-300 px-3 py-1.5 rounded text-sm hover:bg-slate-50">
             Cancel
           </button>
-          <button
+          <button type="button"
             onClick={() => void handleSubmit()}
             disabled={saving || !destQuote || !acknowledged || (quotes !== null && quotes.length === 0)}
             className="bg-red-600 text-white px-4 py-1.5 rounded text-sm hover:bg-red-700 disabled:opacity-50"
@@ -308,7 +310,7 @@ export function BillingProjectPage({ basePath, bpName, username }: Props) {
         <div className="p-4">
           <table className="w-full text-sm">
             <tbody>
-              {(bp.user_roles ?? []).map((entry) => {
+              {bp.user_roles.map((entry) => {
                 const isExplicitMember = entry.roles.includes(`${bpName}:member`);
                 const quoteRoles = entry.roles.filter((r) => !r.endsWith(':member'));
                 return (
@@ -364,7 +366,7 @@ export function BillingProjectPage({ basePath, bpName, username }: Props) {
                 className="border rounded px-2 py-1 text-sm w-48"
                 onKeyDown={(e) => { if (e.key === 'Enter') void addMember(); }}
               />
-              <button
+              <button type="button"
                 onClick={() => void addMember()}
                 className="bg-blue-600 text-white px-3 py-1 rounded text-sm hover:bg-blue-700"
               >
@@ -381,14 +383,14 @@ export function BillingProjectPage({ basePath, bpName, username }: Props) {
           <SectionHeader label="Actions" />
           <div className="p-4 flex flex-wrap gap-2">
             {canCloseReopen && (bp.status === 'open' ? (
-              <button
+              <button type="button"
                 onClick={() => { setModal('close'); }}
                 className="bg-red-600 text-white px-3 py-1.5 rounded text-sm hover:bg-red-700"
               >
                 Close billing project
               </button>
             ) : (
-              <button
+              <button type="button"
                 onClick={() => { setModal('reopen'); }}
                 className="bg-blue-600 text-white px-3 py-1.5 rounded text-sm hover:bg-blue-700"
               >
@@ -396,7 +398,7 @@ export function BillingProjectPage({ basePath, bpName, username }: Props) {
               </button>
             ))}
             {canChangeQuote && (
-              <button
+              <button type="button"
                 onClick={() => { setModal('move'); }}
                 className="border border-slate-300 px-3 py-1.5 rounded text-sm hover:bg-slate-50"
               >

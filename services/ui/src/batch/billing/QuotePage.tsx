@@ -209,7 +209,7 @@ export function QuotePage({ basePath, quoteName }: Props) {
                   <td className="py-1 pr-4 text-slate-500">{m.role}</td>
                   <td className="py-1 text-right">
                     {canManageManagers && (
-                      <button
+                      <button type="button"
                         onClick={() => void removeManager(m.user)}
                         className="text-red-400 hover:text-red-600"
                       >
@@ -248,7 +248,7 @@ export function QuotePage({ basePath, quoteName }: Props) {
               >
                 info
               </span>
-              <button
+              <button type="button"
                 onClick={() => void addManager()}
                 className="bg-blue-600 text-white px-3 py-1 rounded text-sm hover:bg-blue-700"
               >
@@ -265,7 +265,7 @@ export function QuotePage({ basePath, quoteName }: Props) {
           <SectionHeader label="Actions" />
           <div className="p-4 flex flex-wrap gap-2">
             {canCreateBp && quote.state === 'open' && (
-              <button
+              <button type="button"
                 onClick={() => { setShowCreateBp(true); }}
                 className="bg-blue-600 text-white px-3 py-1.5 rounded text-sm hover:bg-blue-700"
               >
@@ -273,7 +273,7 @@ export function QuotePage({ basePath, quoteName }: Props) {
               </button>
             )}
             {canCloseQuote && quote.state === 'open' && (
-              <button
+              <button type="button"
                 onClick={() => { setShowCloseQuote(true); }}
                 className="bg-red-600 text-white px-3 py-1.5 rounded text-sm hover:bg-red-700"
               >
@@ -281,7 +281,7 @@ export function QuotePage({ basePath, quoteName }: Props) {
               </button>
             )}
             {canCloseQuote && quote.state === 'closed' && (
-              <button
+              <button type="button"
                 onClick={() => { setShowReopenQuote(true); }}
                 className="bg-green-600 text-white px-3 py-1.5 rounded text-sm hover:bg-green-700"
               >

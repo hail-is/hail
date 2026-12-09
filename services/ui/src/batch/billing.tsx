@@ -5,9 +5,8 @@ import { BillingPage } from './billing/BillingPage';
 import { QuotesPage } from './billing/QuotesPage';
 import { QuotePage } from './billing/QuotePage';
 
-const handlers: Record<string, () => void> = {
-  'billing-root': () => {
-    const el = document.getElementById('billing-root')!;
+const handlers: Record<string, (el: HTMLElement) => void> = {
+  'billing-root': (el) => {
     const basePath = el.dataset.basePath ?? '';
     const isGlobalBm = el.dataset.isGlobalBm === 'true';
     const username = el.dataset.username ?? '';
@@ -18,23 +17,19 @@ const handlers: Record<string, () => void> = {
       <BillingPage basePath={basePath} isGlobalBm={isGlobalBm} username={username} initialStart={initialStart} initialEnd={initialEnd} />
     );
   },
-  'billing-projects-root': () => {
-    const el = document.getElementById('billing-projects-root')!;
+  'billing-projects-root': (el) => {
     const basePath = el.dataset.basePath ?? '';
-    const isGlobalBm = el.dataset.isGlobalBm === 'true';
     const canCreateBp = el.dataset.canCreateBp === 'true';
     const canCreateQuotes = el.dataset.canCreateQuotes === 'true';
     createRoot(el).render(
       <BillingProjectsPage
         basePath={basePath}
-        isGlobalBm={isGlobalBm}
         canCreateBp={canCreateBp}
         canCreateQuotes={canCreateQuotes}
       />
     );
   },
-  'billing-project-root': () => {
-    const el = document.getElementById('billing-project-root')!;
+  'billing-project-root': (el) => {
     const basePath = el.dataset.basePath ?? '';
     const bpName = el.dataset.bpName ?? '';
     const username = el.dataset.username ?? '';
@@ -42,14 +37,12 @@ const handlers: Record<string, () => void> = {
       <BillingProjectPage basePath={basePath} bpName={bpName} username={username} />
     );
   },
-  'quotes-root': () => {
-    const el = document.getElementById('quotes-root')!;
+  'quotes-root': (el) => {
     const basePath = el.dataset.basePath ?? '';
     const canCreate = el.dataset.canCreate === 'true';
     createRoot(el).render(<QuotesPage basePath={basePath} canCreate={canCreate} />);
   },
-  'quote-root': () => {
-    const el = document.getElementById('quote-root')!;
+  'quote-root': (el) => {
     const basePath = el.dataset.basePath ?? '';
     const quoteName = el.dataset.quoteName ?? '';
     createRoot(el).render(
@@ -59,8 +52,9 @@ const handlers: Record<string, () => void> = {
 };
 
 for (const [id, mount] of Object.entries(handlers)) {
-  if (document.getElementById(id)) {
-    mount();
+  const el = document.getElementById(id);
+  if (el) {
+    mount(el);
     break;
   }
 }

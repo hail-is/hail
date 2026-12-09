@@ -5,8 +5,21 @@ export type Mode = 'global' | 'quote-manager' | 'member' | 'just-me';
 
 export type Dim = 'quote' | 'bp' | 'user';
 
-export const DIM_LABEL: Record<Dim, string> = { quote: 'Quote', bp: 'Billing Project', user: 'User' };
-const DIM_CSV_COLUMN: Record<Dim, string> = { quote: 'quote_name', bp: 'billing_project', user: 'user' };
+export function dimLabel(d: Dim): string {
+  switch (d) {
+    case 'quote': return 'Quote';
+    case 'bp': return 'Billing Project';
+    case 'user': return 'User';
+  }
+}
+
+function dimCsvColumn(d: Dim): string {
+  switch (d) {
+    case 'quote': return 'quote_name';
+    case 'bp': return 'billing_project';
+    case 'user': return 'user';
+  }
+}
 
 const QUOTE_TABS: Dim[][] = [
   ['quote'],
@@ -15,20 +28,26 @@ const QUOTE_TABS: Dim[][] = [
   ['quote', 'bp', 'user'],
 ];
 
-export const MODE_TABS: Record<Mode, Dim[][]> = {
-  'global': [...QUOTE_TABS, ['user']],
-  'quote-manager': QUOTE_TABS,
-  'member': [['bp']],
-  'just-me': [['bp', 'user']],
-};
+const GLOBAL_TABS: Dim[][] = [...QUOTE_TABS, ['user']];
+
+export function modeTabs(mode: Mode): Dim[][] {
+  switch (mode) {
+    case 'global': return GLOBAL_TABS;
+    case 'quote-manager': return QUOTE_TABS;
+    case 'member': return [['bp']];
+    case 'just-me': return [['bp', 'user']];
+  }
+}
 
 // The tab each mode opens on.
-export const MODE_DEFAULT_TAB: Record<Mode, Dim[]> = {
-  'global': ['quote', 'bp'],
-  'quote-manager': ['quote', 'bp'],
-  'member': ['bp'],
-  'just-me': ['bp', 'user'],
-};
+export function modeDefaultTab(mode: Mode): Dim[] {
+  switch (mode) {
+    case 'global':
+    case 'quote-manager': return ['quote', 'bp'];
+    case 'member': return ['bp'];
+    case 'just-me': return ['bp', 'user'];
+  }
+}
 
 export function tabKey(dims: Dim[]): string {
   return dims.join('+');
@@ -36,13 +55,13 @@ export function tabKey(dims: Dim[]): string {
 
 // "By Quote, Billing Project and User"
 export function tabLabel(dims: Dim[]): string {
-  const labels = dims.map((d) => DIM_LABEL[d]);
+  const labels = dims.map(dimLabel);
   const last = labels.pop();
   return `By ${labels.length > 0 ? `${labels.join(', ')} and ` : ''}${last ?? ''}`;
 }
 
 export function csvColumns(dims: Dim[]): string[] {
-  return [...dims.map((d) => DIM_CSV_COLUMN[d]), 'total_spent'];
+  return [...dims.map(dimCsvColumn), 'total_spent'];
 }
 
 function dimValue(r: BillingRecord, d: Dim): string {
@@ -70,7 +89,7 @@ export function groupSpend(records: BillingRecord[], dims: Dim[]): SpendRow[] {
   }
   return [...acc.values()].sort((a, b) => {
     for (let i = 0; i < a.keys.length; i++) {
-      const cmp = a.keys[i].localeCompare(b.keys[i]);
+      const cmp = (a.keys.at(i) ?? '').localeCompare(b.keys.at(i) ?? '');
       if (cmp !== 0) return cmp;
     }
     return 0;

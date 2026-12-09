@@ -232,7 +232,7 @@ export function BillingProjectsTable({ label, bps, basePath, emptyMessage, defau
 
   return (
     <section className="border rounded mb-6">
-      <button
+      <button type="button"
         onClick={() => { setOpen((v) => !v); }}
         className="w-full flex items-center gap-2 bg-slate-100 px-4 py-2 rounded-t text-left hover:bg-slate-200"
       >
@@ -385,7 +385,7 @@ export function QuotesTable({ label, quotes, basePath, emptyMessage, defaultOpen
 
   return (
     <section className="border rounded mb-6">
-      <button
+      <button type="button"
         onClick={() => { setOpen((v) => !v); }}
         className="w-full flex items-center gap-2 bg-slate-100 px-4 py-2 rounded-t text-left hover:bg-slate-200"
       >
@@ -482,6 +482,8 @@ export function EditableRow({ label, value, displayValue, canEdit, inputType = '
   const [draft, setDraft] = useState(value);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (editing) inputRef.current?.focus(); }, [editing]);
 
   const handleSave = async () => {
     setSaving(true);
@@ -512,18 +514,18 @@ export function EditableRow({ label, value, displayValue, canEdit, inputType = '
                 value={draft}
                 placeholder={placeholder}
                 onChange={(e) => { setDraft(e.target.value); }}
-                autoFocus
+                ref={inputRef}
               />
             </div>
             <div className="flex items-center gap-2">
-              <button
+              <button type="button"
                 onClick={() => void handleSave()}
                 disabled={saving}
                 className="bg-blue-600 text-white px-3 py-1 rounded text-sm hover:bg-blue-700 disabled:opacity-50"
               >
                 Save
               </button>
-              <button
+              <button type="button"
                 onClick={() => { setEditing(false); setDraft(value); setError(null); }}
                 className="text-slate-500 hover:text-slate-700 text-sm"
               >
@@ -538,7 +540,7 @@ export function EditableRow({ label, value, displayValue, canEdit, inputType = '
       </td>
       <td className="py-2 pr-4 text-right align-middle w-10">
         {canEdit && !editing && (
-          <button
+          <button type="button"
             onClick={() => { setDraft(value); setEditing(true); setError(null); }}
             className="hover:bg-slate-200 rounded p-0.5 text-slate-400 hover:text-slate-600"
           >
@@ -561,6 +563,8 @@ export interface ConfirmModalProps {
 
 export function ConfirmModal({ title, message, confirmLabel = 'Confirm', danger = false, onConfirm, onClose }: ConfirmModalProps) {
   const [comment, setComment] = useState('');
+  const commentRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => { commentRef.current?.focus(); }, []);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -581,26 +585,27 @@ export function ConfirmModal({ title, message, confirmLabel = 'Confirm', danger 
         <h2 className="text-xl font-light mb-2">{title}</h2>
         {message && <p className="text-sm text-slate-600 mb-4">{message}</p>}
         <div className="mb-4">
-          <label className="block text-sm text-slate-600 mb-1">Comment <span className="text-slate-400">(optional)</span></label>
+          <label htmlFor="confirm-comment" className="block text-sm text-slate-600 mb-1">Comment <span className="text-slate-400">(optional)</span></label>
           <textarea
+            id="confirm-comment"
+            ref={commentRef}
             value={comment}
             onChange={(e) => { setComment(e.target.value); }}
             rows={3}
             className="border rounded px-2 py-1 w-full text-sm resize-none"
             placeholder="Reason for this action…"
-            autoFocus
           />
         </div>
         {error && <div className="text-red-600 text-xs mb-3">{error}</div>}
         <div className="flex justify-end gap-2">
-          <button
+          <button type="button"
             onClick={onClose}
             disabled={submitting}
             className="border border-gray-300 px-3 py-1.5 rounded text-sm hover:bg-slate-50 disabled:opacity-50"
           >
             Cancel
           </button>
-          <button
+          <button type="button"
             onClick={() => void handleConfirm()}
             disabled={submitting}
             className={`text-white px-4 py-1.5 rounded text-sm disabled:opacity-50 ${danger ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700'}`}
@@ -620,6 +625,8 @@ export function CreateBpModal({ basePath, fixedQuoteName, onClose, onCreated }: 
   onCreated: () => void;
 }) {
   const api = useRef(createHailApi(basePath)).current;
+  const nameRef = useRef<HTMLInputElement>(null);
+  useEffect(() => { nameRef.current?.focus(); }, []);
   const [name, setName] = useState('');
   const [quoteName, setQuoteName] = useState(fixedQuoteName ?? '');
   const [quotes, setQuotes] = useState<QuoteSummary[] | null>(null);
@@ -642,7 +649,7 @@ export function CreateBpModal({ basePath, fixedQuoteName, onClose, onCreated }: 
     setSelectedQuote(null);
     api.getQuote(quoteName)
       .then(setSelectedQuote)
-      .catch(() => {});
+      .catch(() => { setSelectedQuote(null); });
   }, [api, quoteName]);
 
   const allocated = selectedQuote?.billing_projects.reduce((s, bp) => s + (bp.limit ?? 0), 0) ?? 0;
@@ -690,10 +697,11 @@ export function CreateBpModal({ basePath, fixedQuoteName, onClose, onCreated }: 
         <h2 className="text-xl font-light mb-4">New Billing Project</h2>
         <div className="space-y-3 text-sm">
           <div>
-            <label className="block mb-1 text-slate-600">Name <span className="text-red-500">*</span></label>
+            <label htmlFor="create-bp-name" className="block mb-1 text-slate-600">Name <span className="text-red-500">*</span></label>
             <input
+              id="create-bp-name" ref={nameRef}
               type="text" value={name} onChange={(e) => { setName(e.target.value); }}
-              className="border rounded px-2 py-1 w-full" spellCheck={false} autoCorrect="off" autoFocus
+              className="border rounded px-2 py-1 w-full" spellCheck={false} autoCorrect="off"
             />
           </div>
           <div>

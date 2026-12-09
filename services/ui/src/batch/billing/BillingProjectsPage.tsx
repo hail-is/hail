@@ -6,13 +6,12 @@ import { ErrorBanner, BillingProjectsTable, CreateBpModal } from './shared';
 
 interface Props {
   basePath: string;
-  isGlobalBm: boolean;
   canCreateBp: boolean;
   canCreateQuotes: boolean;
 }
 
 
-export function BillingProjectsPage({ basePath, isGlobalBm, canCreateBp, canCreateQuotes }: Props) {
+export function BillingProjectsPage({ basePath, canCreateBp, canCreateQuotes }: Props) {
   const api = useRef(createHailApi(basePath)).current;
   const [bps, setBps] = useState<BillingProject[] | null>(null);
   const [loading, setLoading] = useState(true);
@@ -50,7 +49,7 @@ export function BillingProjectsPage({ basePath, isGlobalBm, canCreateBp, canCrea
         </div>
         <div className="flex items-center gap-3">
           {canCreateBp && (
-            <button
+            <button type="button"
               onClick={() => { setShowCreate(true); }}
               className="bg-blue-600 text-white px-4 py-2 rounded text-sm hover:bg-blue-700"
             >

@@ -6,7 +6,7 @@ import { fmtCost } from './fmt';
 import { ErrorBanner } from './shared';
 import {
   type Dim, type Mode, type SpendRow,
-  DIM_LABEL, MODE_TABS, MODE_DEFAULT_TAB, tabKey, tabLabel, csvColumns, groupSpend, explicitlyManagedQuotes, memberBillingProjects, scopeRecords,
+  dimLabel, modeTabs, modeDefaultTab, tabKey, tabLabel, csvColumns, groupSpend, explicitlyManagedQuotes, memberBillingProjects, scopeRecords,
 } from './spend';
 
 interface Props {
@@ -19,9 +19,28 @@ interface Props {
 
 function csvEscape(val: string): string {
   if (val.includes(',') || val.includes('"') || val.includes('\n')) {
-    return '"' + val.replace(/"/g, '""') + '"';
+    return `"${val.replace(/"/g, '""')}"`;
   }
   return val;
+}
+
+function spendContext(mode: Mode): string {
+  switch (mode) {
+    case 'global': return 'All spend';
+    case 'quote-manager': return 'Across the quotes you manage';
+    case 'member': return "In the billing projects you're a member of";
+    case 'just-me': return 'Your personal spend';
+  }
+}
+
+// The detail goes on a second line; the buttons are fixed at two lines high so they don't jump as counts load in.
+function modeLabel(mode: Mode, nQuotes: number, nBps: number): [string, string] {
+  switch (mode) {
+    case 'global': return ['A global billing manager', ''];
+    case 'quote-manager': return ['A quote manager', `(of ${nQuotes} quotes)`];
+    case 'member': return ['A member', `(of ${nBps} billing projects)`];
+    case 'just-me': return ['Just me', ''];
+  }
 }
 
 function toCsv(rows: string[][], columns: string[]): string {
@@ -75,7 +94,7 @@ function buildCsv(
 
 function TabButton({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) {
   return (
-    <button
+    <button type="button"
       onClick={onClick}
       className={`px-4 pt-4 pb-2 text-lg hover:opacity-100 hover:cursor-pointer border-black ${active ? 'border-b opacity-100' : 'opacity-50'}`}
     >
@@ -86,7 +105,7 @@ function TabButton({ label, active, onClick }: { label: string; active: boolean;
 
 function ClipboardIcon() {
   return (
-    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
       <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
     </svg>
@@ -95,7 +114,7 @@ function ClipboardIcon() {
 
 function DownloadIcon() {
   return (
-    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
       <polyline points="7 10 12 15 17 10"></polyline>
       <line x1="12" y1="15" x2="12" y2="3"></line>
@@ -203,9 +222,12 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
 
   useEffect(() => {
     void fetchData(start, end);
-    api.getBillingProjects().then(setBps).catch(() => { setBps([]); });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    api.getBillingProjects().then(setBps).catch(() => { setBps([]); });
+  }, [api]);
 
   const handleApply = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -227,8 +249,8 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
     'just-me' as const,
   ];
   const mode = chosenMode !== null && availableModes.includes(chosenMode) ? chosenMode : availableModes[0];
-  const tabs = MODE_TABS[mode];
-  const tabKeyToShow = chosenTab ?? tabKey(MODE_DEFAULT_TAB[mode]);
+  const tabs = modeTabs(mode);
+  const tabKeyToShow = chosenTab ?? tabKey(modeDefaultTab(mode));
   const dims = tabs.find((t) => tabKey(t) === tabKeyToShow) ?? tabs[0];
 
   const handleModeChange = (newMode: Mode) => {
@@ -266,7 +288,7 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
       URL.revokeObjectURL(url);
       showExportStatus('✓ Done');
     } else {
-      navigator.clipboard.writeText(csv).then(() => { showExportStatus('✓ Done'); }).catch(() => showExportStatus('Failed'));
+      navigator.clipboard.writeText(csv).then(() => { showExportStatus('✓ Done'); }).catch(() => { showExportStatus('Failed'); });
     }
   };
 
@@ -276,21 +298,7 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
     exportStatusTimeout.current = setTimeout(() => { setExportStatus(''); }, 1500);
   };
 
-  const SPEND_CONTEXT: Record<Mode, string> = {
-    'global': 'All spend',
-    'quote-manager': 'Across the quotes you manage',
-    'member': "In the billing projects you're a member of",
-    'just-me': 'Your personal spend',
-  };
-  const spendContext = `${SPEND_CONTEXT[mode]}, ${appliedStart} – ${appliedEnd || 'today'}`;
-
-  // The detail goes on a second line; the buttons are fixed at two lines high so they don't jump as counts load in.
-  const MODE_LABEL: Record<Mode, [string, string]> = {
-    'global': ['A global billing manager', ''],
-    'quote-manager': ['A quote manager', `(of ${managedQuotes.size} quotes)`],
-    'member': ['A member', `(of ${memberBps.size} billing projects)`],
-    'just-me': ['Just me', ''],
-  };
+  const context = `${spendContext(mode)}, ${appliedStart} – ${appliedEnd || 'today'}`;
 
   return (
     <div className="flex flex-wrap justify-around items-start md:mt-16">
@@ -351,17 +359,20 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
           <p className="text-sm text-zinc-500 mb-2">View spending as:</p>
           {/* Which options apply is known once the billing projects load; until then, hold their space. */}
           <div className={`flex h-14 rounded overflow-hidden ${bps !== null ? 'border border-zinc-300' : ''}`}>
-            {bps !== null && availableModes.map((m, i) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => { handleModeChange(m); }}
-                className={`flex-1 px-4 flex flex-col items-center justify-center text-sm hover:cursor-pointer ${i > 0 ? 'border-l border-zinc-300' : ''} ${mode === m ? 'bg-blue-600 text-white' : 'bg-white text-zinc-600 hover:bg-zinc-50'}`}
-              >
-                <span className="block">{MODE_LABEL[m][0]}</span>
-                {MODE_LABEL[m][1] && <span className="block">{MODE_LABEL[m][1]}</span>}
-              </button>
-            ))}
+            {bps !== null && availableModes.map((m, i) => {
+              const [line1, line2] = modeLabel(m, managedQuotes.size, memberBps.size);
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => { handleModeChange(m); }}
+                  className={`flex-1 px-4 flex flex-col items-center justify-center text-sm hover:cursor-pointer ${i > 0 ? 'border-l border-zinc-300' : ''} ${mode === m ? 'bg-blue-600 text-white' : 'bg-white text-zinc-600 hover:bg-zinc-50'}`}
+                >
+                  <span className="block">{line1}</span>
+                  {line2 && <span className="block">{line2}</span>}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -387,7 +398,7 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
           <>
             <div className="m-4 p-4 bg-white border rounded">
               <p className="text-xs text-zinc-400 uppercase tracking-wide font-medium mb-1">Total spend</p>
-              <p className="text-zinc-400 text-sm mb-2">{spendContext}</p>
+              <p className="text-zinc-400 text-sm mb-2">{context}</p>
               <p className="text-2xl font-bold">{totalCost}</p>
             </div>
 
@@ -398,16 +409,18 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
                 ))}
                 <div className="ml-auto flex items-center gap-1 px-3 pb-1">
                   {exportStatus && <span className="text-sm text-zinc-400">{exportStatus}</span>}
-                  <button
+                  <button type="button"
                     onClick={() => { doExport('copy'); }}
                     title="Copy to clipboard"
+                    aria-label="Copy to clipboard"
                     className="p-2 text-zinc-400 hover:text-zinc-700 hover:cursor-pointer"
                   >
                     <ClipboardIcon />
                   </button>
-                  <button
+                  <button type="button"
                     onClick={() => { doExport('download'); }}
                     title="Download CSV"
+                    aria-label="Download CSV"
                     className="p-2 text-zinc-400 hover:text-zinc-700 hover:cursor-pointer"
                   >
                     <DownloadIcon />
@@ -418,7 +431,7 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
               <SortableTable
                 key={tabKey(dims)}
                 rows={spendRows.map((r) => [...r.keys.map((k) => k || '—'), fmtCost(r.cost) || '$0'])}
-                columns={[...dims.map((d) => DIM_LABEL[d]), 'Cost']}
+                columns={[...dims.map(dimLabel), 'Cost']}
               />
             </div>
           </>

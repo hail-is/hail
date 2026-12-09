@@ -62,22 +62,25 @@ function CreateQuoteModal({
         <h2 className="text-xl font-light mb-4">New Quote</h2>
         <div className="space-y-3 text-sm">
           <div>
-            <label className="block mb-1 text-slate-600">Name <span className="text-red-500">*</span></label>
+            <label htmlFor="create-quote-name" className="block mb-1 text-slate-600">Name <span className="text-red-500">*</span></label>
             <input
+              id="create-quote-name"
               type="text" value={name} onChange={(e) => { setName(e.target.value); }}
               className="border rounded px-2 py-1 w-full" spellCheck={false}
             />
           </div>
           <div>
-            <label className="block mb-1 text-slate-600">Quote Number</label>
+            <label htmlFor="create-quote-number" className="block mb-1 text-slate-600">Quote Number</label>
             <input
+              id="create-quote-number"
               type="text" value={quoteNumber} onChange={(e) => { setQuoteNumber(e.target.value); }}
               className="border rounded px-2 py-1 w-full" spellCheck={false} placeholder="e.g. Q-2026-001"
             />
           </div>
           <div>
-            <label className="block mb-1 text-slate-600">Cost Object <span className="text-red-500">*</span></label>
+            <label htmlFor="create-quote-cost-object" className="block mb-1 text-slate-600">Cost Object <span className="text-red-500">*</span></label>
             <input
+              id="create-quote-cost-object"
               type="text" value={costObject} onChange={(e) => { setCostObject(e.target.value); }}
               className="border rounded px-2 py-1 w-full" spellCheck={false}
             />
@@ -94,30 +97,30 @@ function CreateQuoteModal({
             />
           </div>
           <div>
-            <label className="block mb-1 text-slate-600">PI Name</label>
-            <input type="text" value={piName} onChange={(e) => { setPiName(e.target.value); }}
+            <label htmlFor="create-quote-pi-name" className="block mb-1 text-slate-600">PI Name</label>
+            <input id="create-quote-pi-name" type="text" value={piName} onChange={(e) => { setPiName(e.target.value); }}
               className="border rounded px-2 py-1 w-full" />
           </div>
           <div>
-            <label className="block mb-1 text-slate-600">PM Designee</label>
-            <input type="text" value={pmDesignee} onChange={(e) => { setPmDesignee(e.target.value); }}
+            <label htmlFor="create-quote-pm-designee" className="block mb-1 text-slate-600">PM Designee</label>
+            <input id="create-quote-pm-designee" type="text" value={pmDesignee} onChange={(e) => { setPmDesignee(e.target.value); }}
               className="border rounded px-2 py-1 w-full" />
           </div>
           <div>
-            <label className="block mb-1 text-slate-600">Description</label>
-            <input type="text" value={description} onChange={(e) => { setDescription(e.target.value); }}
+            <label htmlFor="create-quote-description" className="block mb-1 text-slate-600">Description</label>
+            <input id="create-quote-description" type="text" value={description} onChange={(e) => { setDescription(e.target.value); }}
               className="border rounded px-2 py-1 w-full" />
           </div>
         </div>
         {error && <div className="text-red-600 text-xs mt-2">{error}</div>}
         <div className="flex justify-end gap-2 mt-4">
-          <button
+          <button type="button"
             onClick={onClose}
             className="border border-gray-300 px-3 py-1.5 rounded text-sm hover:bg-slate-50"
           >
             Cancel
           </button>
-          <button
+          <button type="button"
             onClick={() => void handleSubmit()}
             disabled={saving}
             className="bg-blue-600 text-white px-4 py-1.5 rounded text-sm hover:bg-blue-700 disabled:opacity-50"
@@ -164,7 +167,7 @@ export function QuotesPage({ basePath, canCreate }: Props) {
           <span>Quotes</span>
         </div>
         {canCreate && (
-          <button
+          <button type="button"
             onClick={() => { setShowCreate(true); }}
             className="bg-blue-600 text-white px-4 py-2 rounded text-sm hover:bg-blue-700"
           >

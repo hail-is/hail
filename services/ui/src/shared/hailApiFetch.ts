@@ -2,9 +2,14 @@
 // the server's explanation (aiohttp's "400: <reason>" body, minus the status prefix), for showing
 // to a user.
 export class HailApiError extends Error {
-  constructor(message: string, readonly status: number, readonly reason: string) {
+  readonly status: number;
+  readonly reason: string;
+
+  constructor(message: string, status: number, reason: string) {
     super(message);
     this.name = 'HailApiError';
+    this.status = status;
+    this.reason = reason;
   }
 }
 
