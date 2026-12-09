@@ -43,6 +43,11 @@ function modeLabel(mode: Mode, nQuotes: number, nBps: number): [string, string] 
   }
 }
 
+// Names are user-chosen; a leading formula character would otherwise be evaluated when the CSV is opened in a spreadsheet.
+function neutralizeFormula(val: string): string {
+  return /^[=+\-@\t\r\n]/.test(val) ? `'${val}` : val;
+}
+
 function toCsv(rows: string[][], columns: string[]): string {
   const lines = [columns.join(',')];
   for (const row of rows) {
@@ -88,7 +93,7 @@ function buildCsv(
 ): { csv: string; filename: string } {
   const startIso = appliedStart ? mmddyyyyToIso(appliedStart) : firstOfMonthIso();
   const endIso = appliedEnd ? mmddyyyyToIso(appliedEnd) : todayIso();
-  const csv = toCsv(rows.map((r) => [...r.keys, String(r.cost)]), csvColumns(dims));
+  const csv = toCsv(rows.map((r) => [...r.keys.map(neutralizeFormula), String(r.cost)]), csvColumns(dims));
   return { csv, filename: `Hail billing export ${startIso} to ${endIso} ${tabLabel(dims).toLowerCase()}.csv` };
 }
 
