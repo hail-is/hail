@@ -20,8 +20,7 @@ resources:
       key: X-Content-Type-Options
       value: nosniff
   virtual_hosts:
-    - '@type': type.googleapis.com/envoy.config.route.v3.VirtualHost
-      domains:
+    - domains:
       - foo.hail
       name: foo
       routes:
@@ -50,8 +49,7 @@ resources:
               fill_interval: 1s
               max_tokens: 200
               tokens_per_fill: 200
-    - '@type': type.googleapis.com/envoy.config.route.v3.VirtualHost
-      domains:
+    - domains:
       - www.hail
       name: www
       routes:
@@ -80,8 +78,7 @@ resources:
               fill_interval: 1s
               max_tokens: 200
               tokens_per_fill: 200
-    - '@type': type.googleapis.com/envoy.config.route.v3.VirtualHost
-      domains:
+    - domains:
       - internal.hail
       name: internal
       routes:

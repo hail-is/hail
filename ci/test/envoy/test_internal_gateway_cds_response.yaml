@@ -26,8 +26,6 @@ resources:
               filename: /ssl-config/internal-gateway-cert.pem
             private_key:
               filename: /ssl-config/internal-gateway-key.pem
-        validation_context:
-          filename: /ssl-config/internal-gateway-outgoing.pem
   - '@type': type.googleapis.com/envoy.config.cluster.v3.Cluster
     name: www
     lb_policy: ROUND_ROBIN
@@ -51,8 +49,6 @@ resources:
               filename: /ssl-config/internal-gateway-cert.pem
             private_key:
               filename: /ssl-config/internal-gateway-key.pem
-        validation_context:
-          filename: /ssl-config/internal-gateway-outgoing.pem
   - '@type': type.googleapis.com/envoy.config.cluster.v3.Cluster
     name: test-bar
     lb_policy: ROUND_ROBIN
@@ -72,5 +68,5 @@ resources:
         '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
         common_tls_context:
           tls_certificates: []
-        validation_context:
-          trust_chain_verification: ACCEPT_UNTRUSTED
+          validation_context:
+            trust_chain_verification: ACCEPT_UNTRUSTED

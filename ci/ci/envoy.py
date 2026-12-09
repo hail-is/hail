@@ -84,7 +84,6 @@ def gateway_default_host(service: Service, domain: str) -> dict:
         domains.append(domain)
 
     return {
-        '@type': 'type.googleapis.com/envoy.config.route.v3.VirtualHost',
         'name': service.name,
         'domains': domains,
         'routes': [
@@ -110,7 +109,6 @@ def gateway_default_host(service: Service, domain: str) -> dict:
 
 def gateway_internal_host(services_per_namespace: Dict[str, List[Service]], domain: str) -> dict:
     return {
-        '@type': 'type.googleapis.com/envoy.config.route.v3.VirtualHost',
         'name': 'internal',
         'domains': [f'internal.{domain}'],
         'routes': [
@@ -129,7 +127,6 @@ def gateway_internal_host(services_per_namespace: Dict[str, List[Service]], doma
 
 def internal_gateway_default_host(service: Service) -> dict:
     return {
-        '@type': 'type.googleapis.com/envoy.config.route.v3.VirtualHost',
         'name': service.name,
         'domains': [f'{service.name}.hail'],
         'routes': [
@@ -146,7 +143,6 @@ def internal_gateway_default_host(service: Service) -> dict:
 
 def internal_gateway_internal_host(services_per_namespace: Dict[str, List[Service]]) -> dict:
     return {
-        '@type': 'type.googleapis.com/envoy.config.route.v3.VirtualHost',
         'name': 'internal',
         'domains': ['internal.hail'],
         'routes': [
@@ -272,8 +268,13 @@ def upstream_transport_socket(proxy: str, verify_ca: bool) -> dict:
                             'private_key': {'filename': f'/ssl-config/{proxy}-key.pem'},
                         },
                     ],
+                    # Server certs are not verified yet. Enabling this makes the gateways reject any service
+                    # whose cert does not chain to this CA, and CI pushes this config to the production
+                    # gateways as soon as it deploys, so every service cert must be checked first. CA
+                    # alone is also weak (every Hail principal holds a cert from the same root): it
+                    # should be paired with a subject-alt-name match on the service's address.
+                    # 'validation_context': {'trusted_ca': {'filename': f'/ssl-config/{proxy}-outgoing.pem'}},
                 },
-                'validation_context': {'filename': f'/ssl-config/{proxy}-outgoing.pem'},
             },
         }
 
@@ -283,9 +284,9 @@ def upstream_transport_socket(proxy: str, verify_ca: bool) -> dict:
             '@type': 'type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext',
             'common_tls_context': {
                 'tls_certificates': [],
-            },
-            'validation_context': {
-                'trust_chain_verification': 'ACCEPT_UNTRUSTED',
+                'validation_context': {
+                    'trust_chain_verification': 'ACCEPT_UNTRUSTED',
+                },
             },
         },
     }

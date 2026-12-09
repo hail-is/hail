@@ -52,11 +52,10 @@ data:
 {% else %}
                       path_prefix: /{{ default_ns.name }}/auth/api/v1alpha/verify_system_permission?permission=view_monitoring_dashboards&url=
 {% endif %}
-                      authorization_request:
-                        allowed_headers:
-                          patterns:
-                            exact: "Cookie"
-                            ignore_case: true
+                    allowed_headers:
+                      patterns:
+                        - exact: "Cookie"
+                          ignore_case: true
                 - name: envoy.filters.http.router
                   typed_config:
                     "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
@@ -285,7 +284,7 @@ spec:
              cpu: "1"
              memory: 10G
        - name: envoy
-         image: "{{ global.docker_prefix }}/envoyproxy/envoy:v1.33.0"
+         image: "{{ global.docker_prefix }}/envoyproxy/envoy:v1.40.2"
          command:
            - /usr/local/bin/envoy
            - --config-path
