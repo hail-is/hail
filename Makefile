@@ -326,8 +326,8 @@ terra-batch-worker-image: batch-worker-image
 		--build-arg BASE_IMAGE=$(shell cat batch-worker-image)
 	echo $(IMAGE_NAME) > $@
 
-letsencrypt-image:
-	./docker-build.sh letsencrypt Dockerfile $(IMAGE_NAME)
+letsencrypt-image: $(shell git ls-files letsencrypt/Dockerfile letsencrypt/letsencrypt.sh letsencrypt/revoke-certs.sh)
+	./docker-build.sh letsencrypt Dockerfile $(IMAGE_NAME) --pull
 	echo $(IMAGE_NAME) > $@
 
 $(PRIVATE_REGISTRY_IMAGES): pushed-private-%-image: %-image

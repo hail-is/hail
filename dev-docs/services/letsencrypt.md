@@ -18,7 +18,9 @@ Certificates are obtained from Let's Encrypt. Every ninety (90) days, the follow
 - The certificate (fullchain.pem), private key (privkey.pem), and NGINX SSL configuration files are stored in a shared Kubernetes Secret named letsencrypt-config [ref](https://github.com/hail-is/hail/blob/main/letsencrypt/letsencrypt.sh#L14-L21)
 - All Hail services reference this same letsencrypt-config Secret to access the certificate and configuration
 - The process is repeated every 90 days via the make script, automatically rotating the shared certificate for all services
-- The certificates are provisioned with Let's Encrypt, which generates certificates chaining to ISRG Root X1 or ISRG Root X2 that are widely trusted. 
+- The certificates are provisioned with Let's Encrypt. ECDSA certificates are issued by an intermediate such as YE1 or
+  YE2, which chains to ISRG Root YE, which is cross-signed by ISRG Root X2 and in turn by ISRG Root X1, so they are
+  widely trusted.
 - The certificate key is ECDSA P-384 (`--key-type ecdsa --elliptic-curve secp384r1` in `letsencrypt.sh`).
 - TLS policy is enforced by the gateway's Envoy listener (`tls_params` in `gateway/envoy.yaml`), not by
   `options-ssl-nginx.conf` (which is still written to the secret but nothing reads it):
@@ -47,16 +49,33 @@ See [Connecting Docker to Container Registry Credentials](connecting_docker_to_c
 ### Rotating One Cluster's Certificates
 
 After setting the `kubectl` context to the appropriate cluster, clean the
-`letsencrypt-image` and `pushed-private-letsencrypt-image` files left by make.
+`letsencrypt-image` and `pushed-private-letsencrypt-image` files left by make. The image is rebuilt
+automatically when files in `letsencrypt/` change, but cleaning forces a rebuild, which pulls the latest
+`certbot/certbot` base image.
 
 ```
 make clean-image-targets
+```
+
+Note the serial of the current certificate:
+
+```
+kubectl -n default get secret letsencrypt-config -o jsonpath='{.data.fullchain\.pem}' \
+  | base64 -d | openssl x509 -noout -serial
 ```
 
 Update the `letsencrypt-config` secret:
 
 ```
 NAMESPACE=default make -C letsencrypt run
+```
+
+Check the new certificate in the secret before restarting the gateway. Expect a different serial from
+the one you noted, a `Not After` about 90 days out, and `NIST CURVE: P-384`:
+
+```
+kubectl -n default get secret letsencrypt-config -o jsonpath='{.data.fullchain\.pem}' \
+  | base64 -d | openssl x509 -noout -serial -dates -text | grep -E 'serial|Not (Before|After)|NIST CURVE'
 ```
 
 Restart your gateway pods without downtime. When the restart they load the new certificate:
