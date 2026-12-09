@@ -3,6 +3,9 @@ from unittest.mock import patch
 import pytest
 
 import hail as hl
+from hail.backend.backend import Backend
+from hail.expr.aggregators import aggregators
+from hail.utils.java import Env
 
 
 def test_cdf():
@@ -14,6 +17,30 @@ def test_histogram():
     ht = hl.utils.range_table(100)
     hl.plot.histogram(ht.idx, (0, 100), 10)
     hl.plot.histogram(ht.idx)
+
+
+def test_histogram_registers_helpers_on_a_new_backend(monkeypatch):
+    class RecordingBackend:
+        register_ir_function = Backend.register_ir_function
+
+        def __init__(self):
+            self._registered_ir_function_names = set()
+            self.functions = []
+
+    for name in ('_hist_backend_ref', '_bin_idx_f', '_result_from_hist_agg_f'):
+        monkeypatch.setattr(aggregators, name, None)
+
+    old_backend = RecordingBackend()
+    monkeypatch.setattr(Env, 'backend', staticmethod(lambda: old_backend))
+    hl.agg.hist(hl.float64(1), 0., 4., 2)
+    hl.agg.hist(hl.float64(2), 0., 4., 2)
+    assert len(old_backend.functions) == 2
+
+    new_backend = RecordingBackend()
+    monkeypatch.setattr(Env, 'backend', staticmethod(lambda: new_backend))
+    hl.agg.hist(hl.float64(1), 0., 4., 2)
+    assert len(new_backend.functions) == 2
+    assert old_backend._registered_ir_function_names.isdisjoint(new_backend._registered_ir_function_names)
 
 
 def test_pdf():
