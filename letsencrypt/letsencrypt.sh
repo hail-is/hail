@@ -18,13 +18,16 @@ fi
 # to propagate before certbot asks Let's Encrypt to validate.
 sleep 20
 
+
+[ -n "${FORCE+x}" ] && renew_arg=--force-renewal || renew_arg=--keep-until-expiring
+
 certbot certonly --standalone $CERTBOT_FLAGS \
         -n \
         --agree-tos \
         -m hail-team@broadinstitute.org \
         --cert-name $DOMAIN \
         -d $DOMAINS \
-        --keep-until-expiring \
+        $renew_arg \
         --renew-with-new-domains \
         --key-type ecdsa \
         --elliptic-curve secp384r1

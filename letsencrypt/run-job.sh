@@ -19,12 +19,16 @@ JOB=letsencrypt-manual-$(date +%s)
 
 if [ -z "${DRY_RUN+x}" ]
 then
-    kubectl -n default create job $JOB --from=cronjob/letsencrypt
-else
-    kubectl -n default create job $JOB --from=cronjob/letsencrypt --dry-run=client -o yaml \
-        | kubectl set env --local -f - DRY_RUN=1 -o yaml \
-        | kubectl -n default create -f -
+    extra_env="DRY_RUN=1"
 fi
+if [ -z "${FORCE+x}" ]
+then
+    extra_env="${extra_env} FORCE=1"
+fi
+
+kubectl -n default create job $JOB --from=cronjob/letsencrypt --dry-run=client -o yaml \
+    | kubectl set env --local -f - "${extra_env}" -o yaml \
+    | kubectl -n default create -f -
 
 echo "Waiting for $JOB to complete..."
 STATUS=""
