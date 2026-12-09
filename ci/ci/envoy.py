@@ -251,11 +251,11 @@ def make_cluster(name: str, address: str, proxy: str, *, verify_ca: bool) -> dic
                 }
             ],
         },
-        'transport_socket': upstream_transport_socket(proxy, verify_ca),
+        'transport_socket': upstream_transport_socket(proxy, address, verify_ca),
     }
 
 
-def upstream_transport_socket(proxy: str, verify_ca: bool) -> dict:
+def upstream_transport_socket(proxy: str, address: str, verify_ca: bool) -> dict:
     if verify_ca:
         return {
             'name': 'envoy.transport_sockets.tls',
@@ -268,12 +268,14 @@ def upstream_transport_socket(proxy: str, verify_ca: bool) -> dict:
                             'private_key': {'filename': f'/ssl-config/{proxy}-key.pem'},
                         },
                     ],
-                    # Server certs are not verified yet. Enabling this makes the gateways reject any service
-                    # whose cert does not chain to this CA, and CI pushes this config to the production
-                    # gateways as soon as it deploys, so every service cert must be checked first. CA
-                    # alone is also weak (every Hail principal holds a cert from the same root): it
-                    # should be paired with a subject-alt-name match on the service's address.
-                    # 'validation_context': {'trusted_ca': {'filename': f'/ssl-config/{proxy}-outgoing.pem'}},
+                    # Every Hail principal holds a cert from the same root, so the CA alone doesn't identify
+                    # the service: also require the cert to name the address we connected to.
+                    'validation_context': {
+                        'trusted_ca': {'filename': f'/ssl-config/{proxy}-outgoing.pem'},
+                        'match_typed_subject_alt_names': [
+                            {'san_type': 'DNS', 'matcher': {'exact': address}},
+                        ],
+                    },
                 },
             },
         }

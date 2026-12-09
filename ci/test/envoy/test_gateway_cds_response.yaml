@@ -26,6 +26,13 @@ resources:
               filename: /ssl-config/gateway-cert.pem
             private_key:
               filename: /ssl-config/gateway-key.pem
+          validation_context:
+            trusted_ca:
+              filename: /ssl-config/gateway-outgoing.pem
+            match_typed_subject_alt_names:
+            - san_type: DNS
+              matcher:
+                exact: foo.default.svc.cluster.local
   - '@type': type.googleapis.com/envoy.config.cluster.v3.Cluster
     name: www
     lb_policy: ROUND_ROBIN
@@ -49,6 +56,13 @@ resources:
               filename: /ssl-config/gateway-cert.pem
             private_key:
               filename: /ssl-config/gateway-key.pem
+          validation_context:
+            trusted_ca:
+              filename: /ssl-config/gateway-outgoing.pem
+            match_typed_subject_alt_names:
+            - san_type: DNS
+              matcher:
+                exact: www.default.svc.cluster.local
   - '@type': type.googleapis.com/envoy.config.cluster.v3.Cluster
     name: test-bar
     lb_policy: ROUND_ROBIN
