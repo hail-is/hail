@@ -17,37 +17,36 @@ def output(command: List[str]) -> str:
     return subprocess.check_output(["gcloud", *command]).decode()
 
 
-def get_machine_type_info(machine_type: str) -> Tuple[int, float]:
+def get_machine_type_info(machine_type: str, configuration: Optional[str] = None) -> Tuple[int, float]:
     """Get the vCPU count and advertised memory (GiB) of a machine type."""
     custom = CUSTOM_MACHINE_TYPE.fullmatch(machine_type)
     if custom:
         return int(custom.group(1)), int(custom.group(2)) / 1024
-    output = subprocess.check_output(
-        [
-            "gcloud",
-            "compute",
-            "machine-types",
-            "list",
-            f"--filter=name={machine_type}",
-            "--limit=1",
-            "--format=json",
-        ],
-        stderr=subprocess.DEVNULL,
-    )
+    command = [
+        "gcloud",
+        "compute",
+        "machine-types",
+        "list",
+        f"--filter=name={machine_type}",
+        "--limit=1",
+        "--format=json",
+    ]
+    if configuration:
+        command.append(f"--configuration={configuration}")
+    output = subprocess.check_output(command, stderr=subprocess.DEVNULL)
     machine_types = json.loads(output)
     if not machine_types:
         raise RuntimeError(f"machine type '{machine_type}' not found")
     return machine_types[0]["guestCpus"], machine_types[0]["memoryMb"] / 1024
 
 
-def get_config(setting: str) -> Optional[str]:
-    """Get a gcloud configuration value."""
+def get_config(setting: str, configuration: Optional[str] = None) -> Optional[str]:
+    """Get a value from the selected gcloud configuration."""
+    command = ["gcloud", "config", "get-value", setting]
+    if configuration:
+        command.append(f"--configuration={configuration}")
     try:
-        return (
-            subprocess.check_output(["gcloud", "config", "get-value", setting], stderr=subprocess.DEVNULL)
-            .decode()
-            .strip()
-        )
+        return subprocess.check_output(command, stderr=subprocess.DEVNULL).decode().strip()
     except subprocess.CalledProcessError as e:
         print(f"Warning: could not run 'gcloud config get-value {setting}': {e.output.decode}", file=sys.stderr)
         return None

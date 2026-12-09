@@ -55,6 +55,36 @@ def test_creator_label(gcloud_run, gcloud_config):
     assert not any(arg.startswith("--labels=") and "creator=" in arg for arg in gcloud_run.call_args[0][0])
 
 
+def test_named_gcloud_configuration(gcloud_run, gcloud_config):
+    gcloud_config["configurations"] = {
+        "selected": {
+            "account": "selected-user@hail.is",
+            "project": "selected-project",
+            "dataproc/region": "europe-west1",
+        }
+    }
+    result = runner.invoke(
+        cli.app,
+        [
+            "start",
+            "test-cluster",
+            "--configuration=selected",
+            "--requester-pays-allow-all",
+            "--master-tags=managed",
+            "--vep=GRCh37",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    create, add_tags = (call.args[0] for call in gcloud_run.call_args_list)
+    assert "--configuration=selected" in create
+    assert any(arg.startswith("--metadata=") and "VEP_REPLICATE=europe-west1" in arg for arg in create)
+    assert "--configuration=selected" in add_tags
+    command = create
+    assert "--labels=creator=selected-user_hail_is" in command
+    properties = next(arg for arg in command if arg.startswith("--properties="))
+    assert "spark:spark.hadoop.fs.gs.requester.pays.project.id=selected-project" in properties
+
+
 def test_workers_configuration(gcloud_run):
     runner.invoke(cli.app, ['start', '--num-workers=4', 'test-cluster'])
     assert "--num-workers=4" in gcloud_run.call_args[0][0]
