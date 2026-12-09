@@ -221,7 +221,9 @@ async def default_proxied_api_route(request: web.Request) -> web.Response:
             request.method,
             backend_route,
             headers=forward_headers,
-            data=request.content,
+            # Buffered so the upstream request carries a Content-Length; a stream is sent chunked, which the
+            # backend treats as a body even when empty.
+            data=await request.read(),
             **request_kwargs,
         ) as resp:
             body = await resp.read()
