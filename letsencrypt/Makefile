@@ -27,7 +27,8 @@ deploy: build
 run: deploy
 	/bin/bash run-job.sh
 
-# Runs the job now against the Let's Encrypt staging server. Nothing is saved or deployed.
+# Applies the CronJob, as deploy does, then runs the job now against the Let's Encrypt
+# staging server. The job leaves the secret and the gateway alone.
 dry-run: deploy
 	DRY_RUN=1 /bin/bash run-job.sh
 

@@ -4,6 +4,17 @@
 # changes nothing.
 set -ex
 
+# The letsencrypt Service sends challenge requests to every pod labeled app=letsencrypt, so
+# a second pod makes both fail validation. Two jobs that overlap can also leave the gateway
+# serving an older certificate. This does not stop the schedule from starting a job while
+# this one runs.
+ACTIVE=$(kubectl -n default get pods -l app=letsencrypt \
+    --field-selector=status.phase!=Succeeded,status.phase!=Failed -o name)
+if [[ -n $ACTIVE ]]; then
+    echo "Wait for these letsencrypt pods to finish: $ACTIVE" >&2
+    exit 1
+fi
+
 JOB=letsencrypt-manual-$(date +%s)
 
 if [ -z "${DRY_RUN+x}" ]

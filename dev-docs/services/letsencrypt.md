@@ -86,6 +86,8 @@ NAMESPACE=default make -C letsencrypt run
 
 This deploys the CronJob, starts one job from it, waits for the job and prints its logs. Like a scheduled run, it requests
 a certificate only when one is due. The first run on a cluster always requests one, because the volume starts empty.
+It refuses to start while another `letsencrypt` pod is running, because both pods would receive the challenge
+requests. Do not run it near 08:17 UTC either: it cannot stop the scheduled job from starting.
 
 To see which certificate the secret holds, print its serial, dates and curve. After a renewal, expect a
 `Not After` about 90 days out and `NIST CURVE: P-384`:
@@ -95,8 +97,9 @@ kubectl -n default get secret letsencrypt-config -o jsonpath='{.data.fullchain\.
   | base64 -d | openssl x509 -noout -serial -dates -text | grep -E 'serial|Not (Before|After)|NIST CURVE'
 ```
 
-To test the challenge without changing anything, run the job against the Let's Encrypt staging server.
-Certbot saves no certificate, and the job leaves the secret and the gateway alone:
+To test the challenge, run the job against the Let's Encrypt staging server. This also deploys the CronJob, like
+`run`, so it changes the image and the names the next scheduled run uses. The job itself saves no certificate and
+leaves the secret and the gateway alone:
 
 ```
 NAMESPACE=default make -C letsencrypt dry-run
