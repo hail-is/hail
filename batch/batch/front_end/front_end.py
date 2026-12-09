@@ -3631,7 +3631,8 @@ async def ui_get_billing_project(request: web.Request, userdata) -> web.Response
     is_global_bm = userdata['system_permissions'].get(SystemPermission.UPDATE_ALL_BILLING_PROJECTS, False)
 
     billing_role = await billing_dao.get_billing_role_for_bp(db, username, is_global_bm, billing_project)
-    if billing_role is None:
+    can_read_all = userdata['system_permissions'].get(SystemPermission.READ_ALL_BILLING_PROJECTS, False)
+    if billing_role is None and not can_read_all:
         raise web.HTTPForbidden(reason=f'Unknown billing project {billing_project}.')
 
     page_context = {

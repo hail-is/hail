@@ -25,7 +25,7 @@ function MoveQuoteModal({ basePath, bpName, currentQuoteName, accruedCost, onClo
   useEffect(() => {
     api.getQuotes()
       .then((qs) => {
-        const others = qs.filter((q) => q.name !== currentQuoteName);
+        const others = qs.filter((q) => q.name !== currentQuoteName && q.state === 'open');
         setQuotes(others);
         if (others.length > 0) setDestQuote(others[0].name);
       })
@@ -136,7 +136,8 @@ const BP_EVENT_COLUMNS: EventLogColumn[] = [
 export function BillingProjectPage({ basePath, bpName, username }: Props) {
   const api = useRef(createHailApi(basePath)).current;
   const [bp, setBp] = useState<BillingProject | null>(null);
-  const [events, setEvents] = useState<BillingEvent[]>([]);
+  // null when the caller can see the billing project (e.g. via read_all_billing_projects) but not its events.
+  const [events, setEvents] = useState<BillingEvent[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [addUser, setAddUser] = useState('');
@@ -145,10 +146,8 @@ export function BillingProjectPage({ basePath, bpName, username }: Props) {
 
   const fetchData = useCallback(async () => {
     try {
-      const [bpData, evData] = await Promise.all([
-        api.getBillingProject(bpName),
-        api.getBillingProjectEvents(bpName),
-      ]);
+      const bpData = await api.getBillingProject(bpName);
+      const evData = can(bpData.billing_role, 'view_events') ? await api.getBillingProjectEvents(bpName) : null;
       setBp(bpData);
       setEvents(evData);
       setError(null);
@@ -243,7 +242,7 @@ export function BillingProjectPage({ basePath, bpName, username }: Props) {
         )}
         <span className="text-slate-300">›</span>
         {canViewQuote ? (
-          <a href={`${basePath}/billing/quotes/${bp.quote_name}`} className="text-slate-400 hover:text-slate-600">{bp.quote_name}</a>
+          <a href={`${basePath}/billing/quotes/${encodeURIComponent(bp.quote_name)}`} className="text-slate-400 hover:text-slate-600">{bp.quote_name}</a>
         ) : (
           <span className="text-slate-400">{bp.quote_name}</span>
         )}
@@ -265,7 +264,7 @@ export function BillingProjectPage({ basePath, bpName, username }: Props) {
               <td className="py-2 pl-4 pr-8 text-slate-500 w-40 align-middle">Quote</td>
               <td className="py-2 align-middle" colSpan={2}>
                 {canViewQuote ? (
-                  <a href={`${basePath}/billing/quotes/${bp.quote_name}`} className="text-blue-600 hover:underline">
+                  <a href={`${basePath}/billing/quotes/${encodeURIComponent(bp.quote_name)}`} className="text-blue-600 hover:underline">
                     {bp.quote_name}
                   </a>
                 ) : (
@@ -439,10 +438,12 @@ export function BillingProjectPage({ basePath, bpName, username }: Props) {
       )}
 
       {/* Event Log */}
-      <section className="border rounded mb-6">
-        <SectionHeader label="Event Log" />
-        <EventLog events={events} columns={BP_EVENT_COLUMNS} />
-      </section>
+      {events !== null && (
+        <section className="border rounded mb-6">
+          <SectionHeader label="Event Log" />
+          <EventLog events={events} columns={BP_EVENT_COLUMNS} />
+        </section>
+      )}
     </div>
   );
 }
