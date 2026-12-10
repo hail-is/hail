@@ -38,7 +38,7 @@ Certificates must be updated once per cluster.
 Why? 
 
 1. We will be using the letsencrypt image to create a job instance in kubernetes.  
-2. We will be restarting the gateway pods.
+2. The job updates the `letsencrypt-config` secret, which the gateway pods read.
 
 See [Setting the `kubectl` Context](setting_the_kubectl_context.md).
 
@@ -70,19 +70,25 @@ Update the `letsencrypt-config` secret:
 NAMESPACE=default make -C letsencrypt run
 ```
 
-Check the new certificate in the secret before restarting the gateway. Expect a different serial from
-the one you noted, a `Not After` about 90 days out, and `NIST CURVE: P-384`:
+Check the new certificate in the secret. Expect a different serial from the one you noted, a `Not After`
+about 90 days out, and `NIST CURVE: P-384`:
 
 ```
 kubectl -n default get secret letsencrypt-config -o jsonpath='{.data.fullchain\.pem}' \
   | base64 -d | openssl x509 -noout -serial -dates -text | grep -E 'serial|Not (Before|After)|NIST CURVE'
 ```
 
-Restart your gateway pods without downtime. When the restart they load the new certificate:
+The gateway does not need a restart. The kubelet updates the mounted secret within a minute or two, and
+Envoy then reloads the certificate. Check that the gateway serves the new serial:
 
 ```
-kubectl rollout restart deployment gateway-deployment
+openssl s_client -connect $DOMAIN:443 -servername $DOMAIN </dev/null 2>/dev/null \
+  | openssl x509 -noout -serial -dates
 ```
+
+If the gateway still serves the old serial after a few minutes, Envoy could not load the new certificate and
+key, and it keeps serving the old ones. Its log says `Failed to reload certificates`, and the
+`sds.letsencrypt.key_rotation_failed` counter on its admin port (8001) goes up.
 
 ## Revoking Certificates
 
