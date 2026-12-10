@@ -1,0 +1,691 @@
+#!/usr/bin/env python3
+"""Regenerate the internal TLS root certificate and every service certificate signed by it.
+
+Default (regenerate):
+  1. Check tools, kubectl context and permissions
+  2. Show the current root and service certificates, and the workloads that mount them
+  3. Back up every certificate secret inside the cluster  (confirm before)
+  4. Generate a new root, re-sign every service certificate, restart every workload  (confirm before)
+  5. Check every secret against the new root and hit the public healthchecks
+
+--rollback restores the newest backup and restarts every workload.
+--cleanup-backups deletes the backups once the new certificates are known to be good.
+
+Services cache their TLS config at startup, so nothing breaks until a pod restarts. The outage runs from the
+secret swap until every workload has restarted; step 4 does both without pausing in between.
+Keys are generated in a private temporary directory that is deleted on exit. See dev-docs/services/tls-cookbook.md.
+"""
+
+import argparse
+import base64
+import datetime
+import itertools
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from functools import partial
+from pathlib import Path
+
+import yaml
+
+REPO = Path(__file__).resolve().parent.parent
+TLS_CONFIG = REPO / 'tls' / 'config.yaml'
+CREATE_CERTS = REPO / 'tls' / 'create_certs.py'
+
+ROOT_SECRET = 'ssl-config-hail-root'
+ROOT_DAYS = 365
+REFRESH_EVERY_DAYS = 182
+BACKUP_LABEL = 'hail.is/tls-backup'
+BACKUP_OF_ANNOTATION = 'hail.is/tls-backup-of'
+HEALTHCHECK_SERVICES = ('auth', 'batch', 'ci')
+HEALTHCHECK_ATTEMPTS = 6
+HEALTHCHECK_RETRY_DELAY_SECS = 10
+
+
+def run(args, input=None, cwd=None):  # pylint: disable=redefined-builtin
+    result = subprocess.run(args, check=False, capture_output=True, text=True, input=input, cwd=cwd)
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or f'Command failed: {args}')
+    return result.stdout
+
+
+def spin(name, getter):
+    """Run getter() while displaying a spinner, then print the result string it returns."""
+    stop = threading.Event()
+    value = None
+    error: BaseException | None = None
+    prefix = f'{name}: '
+
+    def _spin():
+        for frame in itertools.cycle('⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'):
+            if stop.is_set():
+                break
+            print(f'\r{prefix}{frame}', end='', flush=True)
+            time.sleep(0.1)
+
+    t = threading.Thread(target=_spin, daemon=True)
+    t.start()
+    try:
+        value = getter()
+    except Exception as e:
+        error = e
+    finally:
+        stop.set()
+        t.join()
+
+    if error is not None:
+        print(f'\r{prefix}FAILED{"":<50}')
+        raise error
+
+    line = f'{prefix}{value}'
+    print(f'\r{line:<60}')
+    return value
+
+
+def confirm(prompt):
+    """Ask for y/N confirmation; exit on anything other than 'y'."""
+    try:
+        answer = input(f'{prompt} [y/N] ').strip().lower()
+    except EOFError:
+        answer = ''
+    if answer != 'y':
+        print('Aborted.')
+        sys.exit(0)
+
+
+def fail(message):
+    print(f'\n{message}', file=sys.stderr)
+    sys.exit(1)
+
+
+class Cluster:
+    def __init__(self, namespace):
+        self.namespace = namespace
+
+    def kubectl(self, *args, input=None):  # pylint: disable=redefined-builtin
+        return run(['kubectl', '--namespace', self.namespace, *args], input=input)
+
+    def get_secrets(self, names):
+        """Return {name: secret} for the names that exist."""
+        out = self.kubectl('get', 'secret', *names, '--ignore-not-found', '-o', 'json')
+        if not out.strip():
+            return {}
+        doc = json.loads(out)
+        items = doc['items'] if doc.get('kind') == 'List' else [doc]
+        return {s['metadata']['name']: s for s in items}
+
+    def read_secret_file(self, name, key):
+        return base64.b64decode(self.get_secrets([name])[name]['data'][key]).decode()
+
+    def write_secret(self, manifest, verb='apply'):
+        """Create or apply a secret manifest without letting kubectl's error output leak its data."""
+        try:
+            self.kubectl(verb, '-f', '-', input=json.dumps(manifest))
+        except RuntimeError as e:
+            message = str(e)
+            for value in manifest.get('data', {}).values():
+                message = message.replace(value, '<redacted>')
+            raise RuntimeError(message) from None
+
+    def backups(self):
+        """Return {timestamp: [backup secrets]} for every backup set, newest first."""
+        out = self.kubectl('get', 'secrets', '-l', BACKUP_LABEL, '-o', 'json')
+        sets = {}
+        for s in json.loads(out)['items']:
+            sets.setdefault(s['metadata']['labels'][BACKUP_LABEL], []).append(s)
+        return dict(sorted(sets.items(), reverse=True))
+
+
+def principals():
+    with open(TLS_CONFIG, encoding='utf-8') as f:
+        return yaml.safe_load(f)['principals']
+
+
+def managed_secret_names(namespace):
+    """Every secret create_certs.py writes in this namespace, plus the root."""
+    names = [f'ssl-config-{p["name"]}' for p in principals() if namespace == 'default' or not p.get('unmanaged', False)]
+    return [ROOT_SECRET, *names]
+
+
+def secret_file(secret, key):
+    return base64.b64decode(secret['data'][key]).decode()
+
+
+def cert_not_after(pem):
+    out = run(['openssl', 'x509', '-noout', '-enddate'], input=pem).strip()
+    # notAfter=Dec 10 12:00:00 2027 GMT
+    when = datetime.datetime.strptime(out.split('=', 1)[1], '%b %d %H:%M:%S %Y %Z')
+    return when.replace(tzinfo=datetime.timezone.utc)
+
+
+def describe_expiry(pem):
+    not_after = cert_not_after(pem)
+    days = (not_after - datetime.datetime.now(datetime.timezone.utc)).days
+    state = 'EXPIRED' if days < 0 else f'{days} days left'
+    return f'{not_after:%Y-%m-%d} ({state})'
+
+
+# ---------------------------------------------------------------------------
+# Prerequisites and discovery
+# ---------------------------------------------------------------------------
+
+
+def check_prereqs(cluster):
+    print('Checking prerequisites...')
+
+    def openssl_version():
+        return run(['openssl', 'version']).strip()
+
+    def keytool():
+        # macOS ships a /usr/bin/keytool stub that fails when no JDK is installed.
+        result = subprocess.run(['keytool', '-help'], check=False, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip() or 'keytool -help failed')
+        return 'found'
+
+    try:
+        spin('  openssl         ', openssl_version)
+    except (RuntimeError, FileNotFoundError) as e:
+        fail(f'openssl is required: {e}')
+    try:
+        spin('  keytool         ', keytool)
+    except (RuntimeError, FileNotFoundError) as e:
+        fail(f'keytool is required (install a JDK): {e}')
+    try:
+        spin('  kubectl context ', lambda: run(['kubectl', 'config', 'current-context']).strip())
+    except (RuntimeError, FileNotFoundError) as e:
+        fail(f'kubectl context check failed: {e}')
+    print(f'  namespace       : {cluster.namespace}')
+
+    def permissions():
+        missing = []
+        for verb, resource in [
+            ('create', 'secrets'),
+            ('patch', 'secrets'),
+            ('delete', 'secrets'),
+            ('patch', 'deployments'),
+            ('patch', 'statefulsets'),
+        ]:
+            result = subprocess.run(
+                ['kubectl', '--namespace', cluster.namespace, 'auth', 'can-i', verb, resource],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            if result.stdout.strip() != 'yes':
+                missing.append(f'{verb} {resource}')
+        if missing:
+            raise RuntimeError(f'not allowed to: {", ".join(missing)}')
+        return 'ok'
+
+    try:
+        spin('  permissions     ', permissions)
+    except RuntimeError as e:
+        fail(f'Permission check failed: {e}')
+    print()
+
+
+def find_workloads(cluster, secret_names):
+    """Return ['deployment/x', 'statefulset/y', ...] for every workload whose pods mount one of the secrets."""
+    out = cluster.kubectl('get', 'deployments,statefulsets', '-o', 'json')
+    wanted = set(secret_names)
+    workloads = []
+    for item in json.loads(out)['items']:
+        volumes = item['spec']['template']['spec'].get('volumes') or []
+        if any((v.get('secret') or {}).get('secretName') in wanted for v in volumes):
+            workloads.append(f'{item["kind"].lower()}/{item["metadata"]["name"]}')
+    return sorted(workloads)
+
+
+def show_certificates(cluster, names):
+    found = {}
+
+    def read():
+        found.update(cluster.get_secrets(names))
+        return f'{len(found)} of {len(names)} found'
+
+    try:
+        spin('  reading secrets ', read)
+    except RuntimeError as e:
+        fail(f'Could not read the certificate secrets: {e}')
+    if ROOT_SECRET in found:
+        print(f'  {ROOT_SECRET:<36} {describe_expiry(secret_file(found[ROOT_SECRET], "hail-root-cert.pem"))}')
+    else:
+        print(f'  {ROOT_SECRET:<36} MISSING')
+    for name in names:
+        if name == ROOT_SECRET:
+            continue
+        principal = name.removeprefix('ssl-config-')
+        if name not in found:
+            print(f'  {name:<36} MISSING')
+            continue
+        cert_key = f'{principal}-cert.pem'
+        if cert_key not in found[name]['data']:
+            print(f'  {name:<36} (no {cert_key})')
+            continue
+        print(f'  {name:<36} {describe_expiry(secret_file(found[name], cert_key))}')
+    return found
+
+
+def discover(cluster):
+    print('Current certificates...')
+    names = managed_secret_names(cluster.namespace)
+    found = show_certificates(cluster, names)
+    print()
+
+    print('Workloads that mount them...')
+    workloads = []
+
+    def find():
+        workloads.extend(find_workloads(cluster, names))
+        return f'{len(workloads)} found'
+
+    try:
+        spin('  finding workloads', find)
+    except RuntimeError as e:
+        fail(f'Could not list workloads: {e}')
+    for w in workloads:
+        print(f'  {w}')
+    if not workloads:
+        fail('No workloads mount the certificate secrets. Is this the right cluster and namespace?')
+    print()
+
+    existing = cluster.backups()
+    if existing:
+        print(f'Existing backups: {", ".join(existing)} (remove with --cleanup-backups)')
+        print()
+    return names, found, workloads
+
+
+# ---------------------------------------------------------------------------
+# Steps
+# ---------------------------------------------------------------------------
+
+
+def create_backup(cluster, manifest):
+    cluster.write_secret(manifest, verb='create')
+    return manifest['metadata']['name']
+
+
+def restore_secret(cluster, manifest):
+    cluster.write_secret(manifest)
+    return 'restored'
+
+
+def backup(cluster, found):
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d-%H%M%S')
+    for name, secret in found.items():
+        manifest = {
+            'apiVersion': 'v1',
+            'kind': 'Secret',
+            'type': secret.get('type', 'Opaque'),
+            'metadata': {
+                'name': f'{name}-backup-{stamp}',
+                'labels': {BACKUP_LABEL: stamp},
+                'annotations': {BACKUP_OF_ANNOTATION: name},
+            },
+            'data': secret['data'],
+        }
+
+        try:
+            spin(f'  {name}', partial(create_backup, cluster, manifest))
+        except RuntimeError as e:
+            fail(f'Backing up {name} failed: {e}\nNothing has been changed except the backups made so far.')
+    return stamp
+
+
+def generate_and_apply(cluster, workdir):
+    root_key = workdir / 'hail-root-key.pem'
+    root_cert = workdir / 'hail-root-cert.pem'
+
+    def generate_root():
+        run(
+            [
+                'openssl',
+                'req',
+                '-new',
+                '-x509',
+                '-subj',
+                '/CN=hail-root',
+                '-nodes',
+                '-newkey',
+                'rsa:4096',
+                '-keyout',
+                str(root_key),
+                '-out',
+                str(root_cert),
+                '-days',
+                str(ROOT_DAYS),
+                '-sha256',
+            ],
+            cwd=workdir,
+        )
+        return describe_expiry(root_cert.read_text())
+
+    def apply_root():
+        manifest = json.loads(
+            cluster.kubectl(
+                'create',
+                'secret',
+                'generic',
+                ROOT_SECRET,
+                f'--from-file={root_key}',
+                f'--from-file={root_cert}',
+                '--save-config',
+                '--dry-run=client',
+                '-o',
+                'json',
+            )
+        )
+        cluster.write_secret(manifest)
+        return 'done'
+
+    def create_certs():
+        run(
+            [
+                sys.executable,
+                str(CREATE_CERTS),
+                cluster.namespace,
+                str(TLS_CONFIG),
+                str(root_key),
+                str(root_cert),
+            ],
+            cwd=workdir,
+        )
+        return 'done'
+
+    try:
+        spin('  generating root ', generate_root)
+    except RuntimeError as e:
+        fail(f'Generating the root failed: {e}\nNothing in the cluster has changed.')
+    try:
+        spin(f'  applying {ROOT_SECRET}', apply_root)
+    except RuntimeError as e:
+        fail(f'Applying the root failed: {e}\nRun with --rollback to be safe.')
+    try:
+        spin('  signing service certificates', create_certs)
+    except RuntimeError as e:
+        fail(f'create_certs.py failed: {e}\nSome secrets may be new and some old: run with --rollback.')
+    return root_cert.read_text()
+
+
+def restart(cluster, workloads):
+    def restart_all():
+        cluster.kubectl('rollout', 'restart', *workloads)
+        return f'{len(workloads)} workloads'
+
+    def wait(w):
+        cluster.kubectl('rollout', 'status', w, '--timeout=10m')
+        return 'ready'
+
+    try:
+        spin('  restarting', restart_all)
+    except RuntimeError as e:
+        fail(f'Restart failed: {e}')
+
+    failed = []
+    for w in workloads:
+        try:
+            spin(f'  {w}', lambda w=w: wait(w))
+        except RuntimeError as e:
+            print(f'    {e}')
+            failed.append(w)
+    if failed:
+        print(f'  Not ready: {", ".join(failed)}. Check: kubectl -n {cluster.namespace} get pods')
+    return not failed
+
+
+def verify_secrets(cluster, names, root_pem, workdir):
+    """Check every service certificate is signed by root_pem and every trust file is exactly root_pem."""
+    ca_file = workdir / 'verify-root.pem'
+    ca_file.write_text(root_pem)
+    found = cluster.get_secrets(names)
+    problems = []
+    if ROOT_SECRET not in found or secret_file(found[ROOT_SECRET], 'hail-root-cert.pem') != root_pem:
+        problems.append(f'{ROOT_SECRET}: not the expected root')
+    for name in names:
+        if name == ROOT_SECRET:
+            continue
+        principal = name.removeprefix('ssl-config-')
+        if name not in found:
+            problems.append(f'{name}: missing')
+            continue
+        data = found[name]['data']
+        for trust in ('incoming', 'outgoing'):
+            key = f'{principal}-{trust}.pem'
+            if key not in data or base64.b64decode(data[key]).decode() != root_pem:
+                problems.append(f'{name}: {key} is not the expected root')
+        cert_key = f'{principal}-cert.pem'
+        if cert_key not in data:
+            problems.append(f'{name}: no {cert_key}')
+            continue
+        result = subprocess.run(
+            ['openssl', 'verify', '-CAfile', str(ca_file)],
+            check=False,
+            capture_output=True,
+            text=True,
+            input=secret_file(found[name], cert_key),
+        )
+        if result.returncode != 0:
+            problems.append(f'{name}: {cert_key} does not verify against the root')
+    return problems
+
+
+def check_secrets(cluster, names, root_pem, workdir):
+    problems = []
+
+    def check():
+        problems.extend(verify_secrets(cluster, names, root_pem, workdir))
+        return f'{len(names) - 1} certificates OK' if not problems else f'{len(problems)} problem(s)'
+
+    spin('  secrets match the root', check)
+    for p in problems:
+        print(f'    {p}')
+    return not problems
+
+
+def healthcheck(url):
+    with urllib.request.urlopen(url, timeout=10) as response:
+        return response.status
+
+
+def check_health(cluster):
+    if cluster.namespace != 'default':
+        print('  (public healthchecks only run against default)')
+        return True
+    domain = cluster.read_secret_file('global-config', 'domain')
+    all_ok = True
+    for service in HEALTHCHECK_SERVICES:
+        url = f'https://{service}.{domain}/healthcheck'
+
+        def check(url=url):
+            last = None
+            for _ in range(HEALTHCHECK_ATTEMPTS):
+                try:
+                    status = healthcheck(url)
+                    if status == 200:
+                        return '200'
+                    last = str(status)
+                except urllib.error.HTTPError as e:
+                    last = str(e.code)
+                except (urllib.error.URLError, TimeoutError) as e:
+                    last = str(e)
+                time.sleep(HEALTHCHECK_RETRY_DELAY_SECS)
+            raise RuntimeError(f'still failing: {last}')
+
+        try:
+            spin(f'  {url}', check)
+        except RuntimeError as e:
+            print(f'    {e}')
+            all_ok = False
+    return all_ok
+
+
+# ---------------------------------------------------------------------------
+# Modes
+# ---------------------------------------------------------------------------
+
+
+def regenerate(cluster):
+    names, found, workloads = discover(cluster)
+
+    print('Step 1/3: Back up the certificate secrets inside the cluster')
+    confirm(f'  Copy {len(found)} secret(s) to *-backup-<timestamp>?')
+    stamp = backup(cluster, found)
+    print()
+
+    print('Step 2/3: Generate a new root, re-sign every service certificate, restart every workload')
+    print('  OUTAGE: from the secret swap until every workload above has restarted, services')
+    print('  on the old and new roots cannot talk to each other. There is no pause in between.')
+    print('  Make sure no CI deploy is running: its create_certs step could overwrite the new certificates.')
+    confirm('  Regenerate and restart?')
+
+    with tempfile.TemporaryDirectory(prefix='hail-certs-') as d:
+        workdir = Path(d)
+        root_pem = generate_and_apply(cluster, workdir)
+        if not check_secrets(cluster, names, root_pem, workdir):
+            print('  Restarting anyway: running pods still use the old certificates in memory, but any')
+            print('  pod that restarts from now on gets the broken ones. Consider --rollback.')
+        restarted = restart(cluster, workloads)
+        print()
+
+        print('Step 3/3: Verify')
+        # Checked again after the restart in case a CI deploy re-signed against the old root meanwhile.
+        secrets_ok = check_secrets(cluster, names, root_pem, workdir)
+        health_ok = check_health(cluster)
+    print('  Temporary key files deleted.')
+    print()
+
+    if restarted and secrets_ok and health_ok:
+        next_refresh = datetime.date.today() + datetime.timedelta(days=REFRESH_EVERY_DAYS)
+        print('Done.')
+        print(f'  Backups are labelled {BACKUP_LABEL}={stamp}. Once satisfied, run with --cleanup-backups.')
+        print(f'  Next refresh due by {next_refresh} (the root expires after {ROOT_DAYS} days).')
+    else:
+        print('Finished with problems (see above).')
+        print(f'  To restore the previous certificates: run with --rollback (backup {stamp}).')
+        sys.exit(1)
+
+
+def rollback(cluster, stamp):
+    sets = cluster.backups()
+    if not sets:
+        fail('No backups found.')
+    stamp = stamp or next(iter(sets))
+    if stamp not in sets:
+        fail(f'No backup {stamp}. Available: {", ".join(sets)}')
+    backup_secrets = sets[stamp]
+
+    names = managed_secret_names(cluster.namespace)
+    workloads = find_workloads(cluster, names)
+    print(f'Backup {stamp}:')
+    for s in backup_secrets:
+        print(f'  {s["metadata"]["name"]} -> {s["metadata"]["annotations"][BACKUP_OF_ANNOTATION]}')
+    print()
+    print('Workloads to restart:')
+    for w in workloads:
+        print(f'  {w}')
+    print()
+
+    print('Step 1/2: Restore the backup and restart every workload')
+    print('  OUTAGE: as for a regeneration, until every workload has restarted.')
+    confirm('  Restore and restart?')
+    for s in backup_secrets:
+        original = s['metadata']['annotations'][BACKUP_OF_ANNOTATION]
+        manifest = {
+            'apiVersion': 'v1',
+            'kind': 'Secret',
+            'type': s.get('type', 'Opaque'),
+            'metadata': {'name': original},
+            'data': s['data'],
+        }
+
+        try:
+            spin(f'  {original}', partial(restore_secret, cluster, manifest))
+        except RuntimeError as e:
+            fail(f'Restoring {original} failed: {e}\nRerun --rollback {stamp}.')
+    restarted = restart(cluster, workloads)
+    print()
+
+    print('Step 2/2: Verify')
+    root_pem = next(
+        secret_file(s, 'hail-root-cert.pem')
+        for s in backup_secrets
+        if s['metadata']['annotations'][BACKUP_OF_ANNOTATION] == ROOT_SECRET
+    )
+    with tempfile.TemporaryDirectory(prefix='hail-certs-') as d:
+        secrets_ok = check_secrets(cluster, names, root_pem, Path(d))
+    health_ok = check_health(cluster)
+    print()
+    if restarted and secrets_ok and health_ok:
+        print('Done. The previous certificates are back.')
+    else:
+        print('Finished with problems (see above).')
+        sys.exit(1)
+
+
+def cleanup_backups(cluster):
+    sets = cluster.backups()
+    if not sets:
+        print('No backups found.')
+        return
+    for stamp, backup_secrets in sets.items():
+        print(f'  {stamp}: {len(backup_secrets)} secret(s)')
+    print()
+    confirm(f'  Delete all {len(sets)} backup set(s)?')
+
+    def delete():
+        cluster.kubectl('delete', 'secrets', '-l', BACKUP_LABEL)
+        return 'done'
+
+    try:
+        spin('  deleting', delete)
+    except RuntimeError as e:
+        fail(f'Deleting backups failed: {e}')
+    print()
+    print('Done.')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--namespace', default='default', help='namespace to act on (default: default)')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        '--rollback',
+        nargs='?',
+        const='',
+        metavar='TIMESTAMP',
+        help='restore a backup (default: the newest) and restart every workload',
+    )
+    mode.add_argument('--cleanup-backups', action='store_true', help='delete every backup')
+    args = parser.parse_args()
+
+    if shutil.which('kubectl') is None:
+        fail('kubectl is required.')
+
+    cluster = Cluster(args.namespace)
+    if args.rollback is not None:
+        print('Internal TLS certificates: rollback')
+    elif args.cleanup_backups:
+        print('Internal TLS certificates: clean up backups')
+    else:
+        print('Internal TLS certificates: regenerate')
+    print()
+    check_prereqs(cluster)
+
+    if args.rollback is not None:
+        rollback(cluster, args.rollback or None)
+    elif args.cleanup_backups:
+        cleanup_backups(cluster)
+    else:
+        regenerate(cluster)
+
+
+if __name__ == '__main__':
+    main()
