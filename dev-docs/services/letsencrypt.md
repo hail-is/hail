@@ -78,17 +78,38 @@ kubectl -n default get secret letsencrypt-config -o jsonpath='{.data.fullchain\.
   | base64 -d | openssl x509 -noout -serial -dates -text | grep -E 'serial|Not (Before|After)|NIST CURVE'
 ```
 
-The gateway does not need a restart. The kubelet updates the mounted secret within a minute or two, and
-Envoy then reloads the certificate. Check that the gateway serves the new serial:
+The gateway reloads the certificate without a restart, but only once `make -C gateway deploy` has rolled out
+the SDS listener in `gateway/envoy.yaml`. Before that, Envoy reads the certificate once at startup and never
+again. If this prints `0`, the gateway has not been deployed with SDS yet:
+
+```
+kubectl -n default get configmap gateway-envoy-config -o yaml | grep -c tls_certificate_sds_secret_configs
+```
+
+In that case, restart the gateway to load the new certificate:
+
+```
+kubectl -n default rollout restart deployment gateway-deployment
+```
+
+Otherwise, the kubelet updates the mounted secret within a minute or two, and each gateway pod's Envoy then
+reloads the certificate on its own. A connection through the load balancer reaches only one pod, so check each
+pod directly. This forwards a local port to each pod in turn and prints the serial it serves:
 
 ```sh
 DOMAIN=$(kubectl get secret -n default global-config --template='{{.data.domain}}' | base64 -d)
-openssl s_client -connect $DOMAIN:443 -servername $DOMAIN </dev/null 2>/dev/null \
-  | openssl x509 -noout -serial -dates
+for pod in $(kubectl -n default get pods -l app=gateway -o name); do
+  kubectl -n default port-forward "$pod" 18443:8443 >/dev/null &
+  sleep 2
+  echo "$pod $(openssl s_client -connect localhost:18443 -servername "$DOMAIN" </dev/null 2>/dev/null \
+    | openssl x509 -noout -serial)"
+  kill $!
+done
 ```
 
-If the gateway still serves the old serial after a few minutes, Envoy could not load the new certificate and
-key, and it keeps serving the old ones. Its log says `Failed to reload certificates`, and the
+The rotation is done when every pod serves the new serial. A pod that still serves the old serial after a few
+minutes could not load the new certificate and key, and keeps serving the old ones until they expire. Its log
+(`kubectl -n default logs <pod>`) says `Failed to reload certificates`, and the
 `sds.letsencrypt.key_rotation_failed` counter on its admin port (8001) goes up.
 
 ## Revoking Certificates

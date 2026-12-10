@@ -90,4 +90,10 @@ new config. To roll back a config change, check out the previous version and run
 ### Renewing TLS certificates
 
 See [letsencrypt.md](letsencrypt.md). The gateway loads its certificate through SDS from the mounted
-`letsencrypt-config` secret, and reloads it when the secret changes, so a renewal needs no restart.
+`letsencrypt-config` secret, and reloads it when the secret changes, so a renewal needs no restart once
+`make -C gateway deploy` has rolled out the SDS listener. A gateway deployed before that loads the
+certificate only at startup, so after a renewal restart it:
+
+```bash
+kubectl -n default rollout restart deployment gateway-deployment
+```
