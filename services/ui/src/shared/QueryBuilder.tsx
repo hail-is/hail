@@ -265,10 +265,10 @@ export function QueryBuilder({ fields, syntax, q, onSearch, onDirtyChange, empty
               target="_blank"
               rel="noreferrer"
               title="Query syntax help"
-              aria-label="Query syntax help"
               className="ml-auto self-center text-zinc-500 hover:text-sky-600"
             >
               <span aria-hidden="true" className="material-symbols-outlined">help</span>
+              <span className="sr-only">Query syntax help</span>
             </a>
           )}
         </div>

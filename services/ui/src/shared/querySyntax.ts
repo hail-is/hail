@@ -206,7 +206,7 @@ export function createJobListFilterSyntax(helpHref?: string): QuerySyntax {
       const leaves = isLeaf(parsed)
         ? [parsed]
         : isPlainObject(parsed) && Array.isArray(parsed.and) && Object.keys(parsed).length === 1 ? parsed.and : null;
-      if (leaves == null || !leaves.every(isLeaf)) return null;
+      if (!leaves?.every(isLeaf)) return null;
       const drafts = leaves.map((leaf) => leafToDraft(leaf, fields));
       return drafts.every((d) => d != null) ? drafts : null;
     },
