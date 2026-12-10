@@ -1,12 +1,12 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import type { Batch, BatchJob, BillingProjectInfo } from '../../shared/batchApi';
+import type { Batch, BatchJob, BillingProject } from '../../shared/batchApi';
 import { createHailApi } from '../../shared/batchApi';
 
 export interface UseBatchDetailsResult {
   batch: Batch | null;
   jobs: BatchJob[] | null;
   lastJobId: number | undefined;
-  billingProjectInfo: BillingProjectInfo | null;
+  billingProjectInfo: BillingProject | null;
   error: string | null;
   loading: boolean;
   autoRefresh: boolean;
@@ -49,7 +49,7 @@ export function useBatchDetails(basePath: string, batchId: string): UseBatchDeta
   const [batch, setBatch] = useState<Batch | null>(null);
   const [jobs, setJobs] = useState<BatchJob[] | null>(null);
   const [lastJobId, setLastJobId] = useState<number | undefined>(undefined);
-  const [billingProjectInfo, setBillingProjectInfo] = useState<BillingProjectInfo | null>(null);
+  const [billingProjectInfo, setBillingProjectInfo] = useState<BillingProject | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [batchRefreshing, setBatchRefreshing] = useState(false);

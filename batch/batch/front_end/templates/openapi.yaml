@@ -1053,8 +1053,8 @@ paths:
         Global billing managers see all records. Quote managers see all
         records for billing projects under quotes they manage, plus their own rows elsewhere.
         Other users see only their own records.
-        Costs are plain floats in USD. Omitting `end` includes currently-running batches;
-        supplying `end` excludes them.
+        Costs are plain floats in USD. An invalid `start` or `end`, or a `start` later than `end`,
+        returns 200 with an empty array rather than an error.
       operationId: getBilling
       tags:
         - Billing Projects
@@ -1068,7 +1068,7 @@ paths:
             example: "04/01/2026"
         - name: end
           in: query
-          description: "End date in MM/DD/YYYY format (inclusive, optional). Omit to include currently-running batches."
+          description: "End date in MM/DD/YYYY format (inclusive, optional). Omit for no upper bound."
           required: false
           schema:
             type: string
@@ -1146,9 +1146,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/BillingProjectListResponse'
+                type: array
+                items:
+                  $ref: '#/components/schemas/BillingProjectResponse'
         '400':
           description: "Invalid status value."
+        '401':
+          description: Unauthorized
   '/api/v1alpha/billing_projects/{billing_project}':
     get:
       summary: "Get a billing project"
@@ -1170,6 +1174,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BillingProjectResponse'
+        '401':
+          description: Unauthorized
+        '403':
+          description: >
+            Unknown billing project. Returned to every caller, including global billing managers, for a billing
+            project that does not exist, is deleted, or is not visible to the caller.
     patch:
       summary: Edit a billing project
       description: >
@@ -1224,9 +1234,13 @@ paths:
         '401':
           description: Unauthorized
         '403':
-          description: Forbidden - insufficient billing permissions, or a limit change on a closed billing project
+          description: >
+            Forbidden - insufficient billing permissions (including a null limit from a caller who is not a global
+            billing manager), or a limit change on a closed billing project
         '404':
-          description: Billing project not found
+          description: >
+            Billing project not found (global billing managers only; other callers get 403 for a billing project
+            that does not exist)
   '/api/v1alpha/billing_projects/{billing_project}/create':
     post:
       summary: Create billing project
@@ -1259,11 +1273,12 @@ paths:
                   type: number
                   nullable: true
                   description: >
-                    Spending limit in USD. Null (unlimited) is only allowed under the INTERNAL quote,
-                    and only for global billing managers.
+                    Spending limit in USD. Omitted or null means unlimited, which is only allowed under the
+                    INTERNAL quote, and only for global billing managers.
                 description:
                   type: string
                   nullable: true
+                  maxLength: 1000
                 initial_users:
                   type: array
                   items:
@@ -1274,6 +1289,7 @@ paths:
                 comment:
                   type: string
                   nullable: true
+                  maxLength: 1000
                   description: Optional audit comment
       responses:
         '200':
@@ -1291,15 +1307,17 @@ paths:
           description: Unauthorized
         '403':
           description: >
-            Forbidden - insufficient billing permissions (including ADD_BP_MEMBER when initial_users is given),
-            an initial user does not exist, or the quote does not exist and the caller is not a global billing
-            manager
+            Forbidden - insufficient billing permissions (including ADD_BP_MEMBER when initial_users is given, and
+            an omitted or null limit from a caller who is not a global billing manager), an initial user does not
+            exist, or the quote does not exist and the caller is not a global billing manager
         '404':
           description: Quote not found (global billing managers only)
   '/api/v1alpha/billing_projects/{billing_project}/users/{user}/add':
     post:
       summary: "Add a user to a billing project"
-      description: "Add a user to a billing project."
+      description: >
+        Add a user to a billing project. Requires ADD_BP_MEMBER billing permission (currently global billing
+        managers only). Adding a user who is already a member changes nothing and returns 200.
       operationId: addUserToBillingProject
       tags:
         - Billing Projects
@@ -1482,7 +1500,9 @@ paths:
   '/api/v1alpha/billing_projects/{billing_project}/delete':
     post:
       summary: Delete billing project
-      description: Delete an existing billing project
+      description: >
+        Delete (soft-delete) a closed billing project. Requires the delete_all_billing_projects system
+        permission. Deleting an already-deleted billing project changes nothing and returns 200.
       tags: [Billing]
       parameters:
         - name: billing_project
@@ -1499,10 +1519,10 @@ paths:
               schema:
                 type: string
                 description: Deleted billing project identifier
+        '400':
+          description: The billing project is open (close it first)
         '401':
-          description: Unauthorized
-        '403':
-          description: Forbidden - requires developer privileges
+          description: Unauthorized - not authenticated, or lacks the delete_all_billing_projects system permission
         '404':
           description: Billing project not found
   '/api/v1alpha/billing_projects/{billing_project}/change_quote':
@@ -1544,10 +1564,13 @@ paths:
                   description: Must be true, to confirm the caller accepts that spend history moves with the project
                 comment:
                   type: string
+                  nullable: true
+                  maxLength: 1000
                   description: Optional audit comment
       responses:
         '200':
-          description: Billing project moved successfully
+          description: >
+            Billing project moved successfully, or it was already under the destination quote (nothing changed)
           content:
             application/json:
               schema:
@@ -1559,12 +1582,13 @@ paths:
                     type: string
         '400':
           description: >
-            Bad request (unknown field, acknowledge_history_move not true, limit would exceed destination quota,
-            etc.)
+            Bad request (unknown field, missing or empty quote_name, acknowledge_history_move not true, destination
+            quote closed, unlimited billing project to a quote with finite funding, limit would exceed destination
+            quota, etc.)
         '401':
           description: Unauthorized
         '403':
-          description: Forbidden - the caller is not a global billing manager
+          description: Forbidden - the caller is not a global billing manager, or the billing project is closed
         '404':
           description: Billing project or destination quote not found
         '409':
@@ -1573,8 +1597,10 @@ paths:
     get:
       summary: Get billing project event log
       description: >
-        Return the most recent 1000 events for a billing project. Requires VIEW_EVENTS
-        billing permission on the project's quote.
+        Return the most recent 1000 events for a billing project, newest first. Requires VIEW_EVENTS
+        billing permission on the billing project (its members, the owners and managers of its quote,
+        and global billing managers). Only global billing managers can read the events of a deleted
+        billing project.
       tags: [Billing]
       parameters:
         - name: billing_project
@@ -1608,6 +1634,7 @@ paths:
                     detail:
                       type: string
                       nullable: true
+                      description: JSON-encoded event details (a string to be parsed by the client), or null
                     comment:
                       type: string
                       nullable: true
@@ -1701,12 +1728,10 @@ paths:
                     type: string
         '400':
           description: >
-            Bad request (unknown field, missing cost_object, missing or invalid authorized_amount, name or text
-            too long)
+            Bad request (invalid JSON, unknown field, missing or empty cost_object, missing, null, "unlimited" or
+            invalid authorized_amount, name or text too long)
         '401':
-          description: Unauthorized
-        '403':
-          description: Forbidden - requires create_quotes permission
+          description: Unauthorized - not authenticated, or lacks the create_quotes system permission
         '409':
           description: A quote with this name already exists with different details, or is closed
     get:
@@ -1734,12 +1759,15 @@ paths:
         '403':
           description: Forbidden - insufficient billing permissions
         '404':
-          description: Quote not found
+          description: >
+            Quote not found (global billing managers only; other callers get 403 for a quote that does not
+            exist)
     patch:
       summary: Edit a quote
       description: >
         Update mutable fields on a quote (cost_object, pi_name, pm_designee,
-        description, quote_number, authorized_amount). Requires EDIT_QUOTE billing permission. Only the INTERNAL
+        description, quote_number, authorized_amount). Requires EDIT_QUOTE billing permission, plus
+        EDIT_QUOTE_AMOUNT (quote owners and global billing managers) to change authorized_amount. Only the INTERNAL
         quote may have an unlimited authorized_amount, and only global billing managers
         may set it.
       tags: [Billing]
@@ -1783,9 +1811,11 @@ paths:
                     - type: string
                       enum: [unlimited]
                   nullable: true
+                  description: New authorized amount in USD. Null or "unlimited" makes the quote unlimited.
                 comment:
                   type: string
                   nullable: true
+                  maxLength: 1000
       responses:
         '200':
           description: Quote updated
@@ -1797,13 +1827,21 @@ paths:
                   name:
                     type: string
         '400':
-          description: Bad request (e.g. unknown field, text too long, new amount less than sum of BP limits)
+          description: >
+            Bad request (e.g. invalid JSON, unknown field, empty or null cost_object, text too long, invalid
+            authorized_amount, unlimited authorized_amount on a quote other than INTERNAL, finite authorized_amount
+            on a quote with an unlimited billing project, new amount less than sum of BP limits)
         '401':
           description: Unauthorized
         '403':
-          description: Forbidden - insufficient billing permissions
+          description: >
+            Forbidden - insufficient billing permissions (including changing authorized_amount without
+            EDIT_QUOTE_AMOUNT, or making it unlimited as anyone but a global billing manager), or the quote does
+            not exist and the caller is not a global billing manager
         '404':
-          description: Quote not found
+          description: >
+            Quote not found (global billing managers only; other callers get 403 for a quote that does not
+            exist)
   '/api/v1alpha/quotes/{name}/managers':
     post:
       summary: Add a quote manager
@@ -1840,6 +1878,7 @@ paths:
                 comment:
                   type: string
                   nullable: true
+                  maxLength: 1000
       responses:
         '200':
           description: Manager added
@@ -1855,13 +1894,15 @@ paths:
                   role:
                     type: string
         '400':
-          description: Bad request (unknown field, missing user, invalid role, or the quote is INTERNAL)
+          description: Bad request (invalid JSON, unknown field, missing user, invalid role, or the quote is INTERNAL)
         '401':
           description: Unauthorized
         '403':
-          description: Forbidden - insufficient billing permissions
+          description: Forbidden - insufficient billing permissions, or the user does not exist
         '404':
-          description: Quote not found
+          description: >
+            Quote not found (global billing managers only; other callers get 403 for a quote that does not
+            exist)
         '409':
           description: >
             User already has the other role on this quote. Repeating an add with the role the user already has
@@ -1909,7 +1950,9 @@ paths:
         '403':
           description: Forbidden - insufficient billing permissions
         '404':
-          description: Quote not found
+          description: >
+            Quote not found (global billing managers only; other callers get 403 for a quote that does not
+            exist)
   '/api/v1alpha/quotes/{name}/events':
     get:
       summary: Get quote event log
@@ -1952,6 +1995,7 @@ paths:
                     detail:
                       type: string
                       nullable: true
+                      description: JSON-encoded event details (a string to be parsed by the client), or null
                     comment:
                       type: string
                       nullable: true
@@ -1960,7 +2004,9 @@ paths:
         '403':
           description: Forbidden - insufficient billing permissions
         '404':
-          description: Quote not found
+          description: >
+            Quote not found (global billing managers only; other callers get 403 for a quote that does not
+            exist)
   '/api/v1alpha/quotes/{name}/close':
     post:
       summary: Close a quote
@@ -1994,14 +2040,16 @@ paths:
                     type: string
         '400':
           description: >
-            Bad request (invalid JSON, unknown field, comment not a string or over 1000 characters, or open
-            billing projects still exist under the quote)
+            Bad request (invalid JSON, unknown field, comment not a string or over 1000 characters, open
+            billing projects still exist under the quote, or the quote is INTERNAL)
         '401':
           description: Unauthorized
         '403':
           description: Forbidden - insufficient billing permissions
         '404':
-          description: Quote not found
+          description: >
+            Quote not found (global billing managers only; other callers get 403 for a quote that does not
+            exist)
   '/api/v1alpha/quotes/{name}/reopen':
     post:
       summary: Reopen a closed quote
@@ -2039,11 +2087,15 @@ paths:
         '403':
           description: Forbidden - insufficient billing permissions
         '404':
-          description: Quote not found
+          description: >
+            Quote not found (global billing managers only; other callers get 403 for a quote that does not
+            exist)
   '/api/v1alpha/billing_limits/{billing_project}/edit':
     post:
       summary: Edit billing limits
-      description: Edit billing limits for a billing project
+      description: >
+        Edit billing limits for a billing project. Requires the update_all_billing_projects system permission.
+        Other fields in the request body are ignored.
       tags: [Billing]
       parameters:
         - name: billing_project
@@ -2057,11 +2109,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                limit:
-                  type: number
-                  description: New billing limit
+              $ref: '#/components/schemas/BillingLimitRequest'
       responses:
         '200':
           description: Billing limit updated successfully
@@ -2075,13 +2123,14 @@ paths:
                     description: Billing project identifier
                   limit:
                     type: number
-                    description: Updated billing limit
+                    nullable: true
+                    description: The limit exactly as given in the request body (not normalized)
         '400':
           description: >
             Bad request (invalid limit, limit would exceed the quote's authorized_amount, or unlimited limit outside
             the INTERNAL quote)
         '401':
-          description: Unauthorized
+          description: Unauthorized - not authenticated, or lacks the update_all_billing_projects system permission
         '403':
           description: Forbidden - the billing project is closed
         '404':
@@ -2364,69 +2413,14 @@ paths:
                 type: object
   '/billing_limits':
     get:
-      summary: "Billing limits page (UI)"
-      description: "Render the billing limits page, or (dev only) its supporting jinja context"
+      summary: "Legacy billing limits page (UI)"
+      description: "Redirects to the billing projects page, where limits are now shown and edited."
       operationId: getBillingLimitsUI
       tags:
         - UI Support
-      parameters:
-        - name: x-hail-return-jinja-context
-          in: header
-          description: "Do not render, and instead return the jinja context json."
-          required: false
-          schema:
-            type: boolean
-            default: false
-            example: true
       responses:
-        '200':
-          description: "Successfully retrieved the billing limits page."
-          content:
-            application/json:
-              schema:
-                type: object
-  '/billing_limits/{billing_project}/edit':
-    post:
-      summary: Edit billing limits
-      description: Edit billing limits for a billing project
-      tags: [Billing]
-      parameters:
-        - name: billing_project
-          in: path
-          required: true
-          schema:
-            type: string
-          description: Billing project identifier
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                limit:
-                  type: number
-                  description: New billing limit
-      responses:
-        '200':
-          description: Billing limit updated successfully
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  billing_project:
-                    type: string
-                    description: Billing project identifier
-                  limit:
-                    type: number
-                    description: Updated billing limit
-        '401':
-          description: Unauthorized
-        '403':
-          description: Forbidden - requires developer privileges
-        '404':
-          description: Billing project not found
+        '302':
+          description: "Redirect to /billing_projects."
   '/billing_projects':
     get:
       summary: "Billing projects page (UI)"
@@ -2450,43 +2444,17 @@ paths:
             application/json:
               schema:
                 type: object
-  '/billing_projects/create':
-    post:
-      summary: Create billing project
-      description: Create a new billing project
-      tags: [Billing]
-      parameters:
-        - name: billing_project
-          in: path
-          required: true
-          schema:
-            type: string
-          description: Billing project identifier
-      responses:
-        '200':
-          description: Billing project created successfully
-          content:
-            application/json:
-              schema:
-                type: string
-                description: Created billing project identifier
-        '401':
-          description: Unauthorized
-        '403':
-          description: Forbidden - requires developer privileges
-        '409':
-          description: Billing project already exists
-  '/billing_projects/{billing_project}/users/add':
-    post:
-      summary: "Add user to billing project element (UI)"
-      description: "Add a user to a billing project and return rendered result HTML, or (dev only) its supporting jinja context"
-      operationId: addUserToBillingProjectUI
+  '/billing_projects/{billing_project}':
+    get:
+      summary: "Billing project detail page (UI)"
+      description: "Render the billing project detail page, or (dev only) its supporting jinja context"
+      operationId: getBillingProjectDetailUI
       tags:
         - Billing Projects
       parameters:
         - name: billing_project
           in: path
-          description: "The ID of the billing project."
+          description: "The name of the billing project."
           required: true
           schema:
             type: string
@@ -2500,31 +2468,19 @@ paths:
             example: true
       responses:
         '200':
-          description: "Successfully added the user to the billing project."
+          description: "Successfully retrieved the billing project detail page."
           content:
             application/json:
               schema:
                 type: object
-  '/billing_projects/{billing_project}/users/{user}/remove':
-    post:
-      summary: "Remove user from billing project element (UI)"
-      description: "Remove a user from a billing project and return rendered result HTML, or (dev only) its supporting jinja context"
-      operationId: removeUserFromBillingProjectUI
+  '/billing/quotes':
+    get:
+      summary: "Quotes list page (UI)"
+      description: "Render the quotes list page, or (dev only) its supporting jinja context"
+      operationId: getQuotesUI
       tags:
-        - Billing Projects
+        - Quotes
       parameters:
-        - name: billing_project
-          in: path
-          description: "The ID of the billing project."
-          required: true
-          schema:
-            type: string
-        - name: user
-          in: path
-          description: "The username of the user."
-          required: true
-          schema:
-            type: string
         - name: x-hail-return-jinja-context
           in: header
           description: "Do not render, and instead return the jinja context json."
@@ -2535,22 +2491,22 @@ paths:
             example: true
       responses:
         '200':
-          description: "Successfully removed the user from the billing project."
+          description: "Successfully retrieved the quotes list page."
           content:
             application/json:
               schema:
                 type: object
-  '/billing_projects/{billing_project}/close':
-    post:
-      summary: "Close billing project element (UI)"
-      description: "Close a billing project and return rendered result HTML, or (dev only) its supporting jinja context"
-      operationId: closeBillingProjectUI
+  '/billing/quotes/{name}':
+    get:
+      summary: "Quote detail page (UI)"
+      description: "Render the quote detail page, or (dev only) its supporting jinja context"
+      operationId: getQuoteDetailUI
       tags:
-        - Billing Projects
+        - Quotes
       parameters:
-        - name: billing_project
+        - name: name
           in: path
-          description: "The ID of the billing project."
+          description: "The name of the quote."
           required: true
           schema:
             type: string
@@ -2564,36 +2520,7 @@ paths:
             example: true
       responses:
         '200':
-          description: "Successfully closed the billing project."
-          content:
-            application/json:
-              schema:
-                type: object
-  '/billing_projects/{billing_project}/reopen':
-    post:
-      summary: "Reopen billing project element (UI)"
-      description: "Reopen a billing project and return rendered result HTML, or (dev only) its supporting jinja context"
-      operationId: reopenBillingProjectUI
-      tags:
-        - Billing Projects
-      parameters:
-        - name: billing_project
-          in: path
-          description: "The ID of the billing project."
-          required: true
-          schema:
-            type: string
-        - name: x-hail-return-jinja-context
-          in: header
-          description: "Do not render, and instead return the jinja context json."
-          required: false
-          schema:
-            type: boolean
-            default: false
-            example: true
-      responses:
-        '200':
-          description: "Successfully reopened the billing project."
+          description: "Successfully retrieved the quote detail page."
           content:
             application/json:
               schema:
@@ -2933,13 +2860,6 @@ components:
           type: string
           pattern: '^\d+\.\d+\.\d+$'
           description: "Spark version that this version of hail requires, e.g. '3.5.3'"
-
-    CreateBillingProjectRequest:
-      type: object
-      properties:
-        budget:
-          type: number
-          description: "Initial budget for the billing project"
 
     BatchUpdateRequest:
       type: object
@@ -3306,14 +3226,6 @@ components:
           enum: ["global_bm", "quote_owner", "quote_manager", "bp_member"]
           nullable: true
           description: "The caller's billing role for this project (only present on the single-project endpoint)"
-
-    BillingProjectListResponse:
-      type: object
-      properties:
-        billing_projects:
-          type: array
-          items:
-            $ref: '#/components/schemas/BillingProjectResponse'
 
     JobAttemptResponse:
       type: object
@@ -3781,6 +3693,9 @@ components:
         user:
           type: string
           description: "The user."
+        quote_name:
+          type: string
+          description: "The quote the billing project is currently under."
         total_spent:
           type: number
           description: "Total cost in USD."
@@ -3903,6 +3818,7 @@ components:
                 type: string
               status:
                 type: string
+                enum: [open, closed]
               limit:
                 type: number
                 nullable: true
