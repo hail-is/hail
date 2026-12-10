@@ -317,7 +317,8 @@ export function BillingProjectPage({ basePath, bpName, username }: Props) {
                     <td className="py-1 pr-4">
                       {entry.user}
                       {quoteRoles.map((r) => {
-                        const role = r.split(':')[1];
+                        // Quote names may contain colons; the role is always the last component.
+                        const role = r.slice(r.lastIndexOf(':') + 1);
                         return (
                           <span key={r} className="ml-2 text-xs bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded-full">
                             {role === 'owner' ? 'quote owner' : 'quote manager'}

@@ -4,7 +4,7 @@ import { BarChart, Bar, XAxis, YAxis, ResponsiveContainer } from 'recharts';
 import type { BillingEvent, BillingProject, Quote, QuoteBillingProject, QuoteSummary } from '../../shared/batchApi';
 import { createHailApi, INTERNAL_QUOTE_NAME } from '../../shared/batchApi';
 import { userFacingErrorMessage } from '../../shared/hailApiFetch';
-import { fmtCost, fmtDollars } from './fmt';
+import { exceedsInCents, fmtCost, fmtDollars } from './fmt';
 
 // Percentage of whole used by part, capped at 100. A zero whole (e.g. a $0 limit) counts as full once anything is used.
 function pctOf(part: number, whole: number): number {
@@ -138,7 +138,7 @@ function isLowBudget(bp: QuoteBillingProject): boolean {
 }
 
 type BPSortKey = 'name' | 'quote' | 'spent' | 'limit' | 'usage';
-type SortDir = 'asc' | 'desc';
+export type SortDir = 'asc' | 'desc';
 
 const SORT_DEFAULT_DIR = new Map<BPSortKey, SortDir>([
   ['name', 'asc'],
@@ -188,25 +188,29 @@ function sortBps(bps: BpRow[], key: BPSortKey, dir: SortDir): BpRow[] {
   });
 }
 
-function SortTh({ label, sortKey, current, dir, onSort }: {
+export function SortTh<K>({ label, sortKey, current, dir, onSort }: {
   label: string;
-  sortKey: BPSortKey;
-  current: BPSortKey;
+  sortKey: K;
+  current: K;
   dir: SortDir;
-  onSort: (k: BPSortKey) => void;
+  onSort: (k: K) => void;
 }) {
   const active = sortKey === current;
   return (
     <th
-      className="text-left p-3 font-medium cursor-pointer select-none hover:bg-slate-100"
-      onClick={() => { onSort(sortKey); }}
+      className="text-left p-0 font-medium hover:bg-slate-100"
+      aria-sort={active ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}
     >
-      <div className="flex items-center gap-1">
+      <button
+        type="button"
+        className="flex items-center gap-1 w-full p-3 font-medium text-left cursor-pointer select-none"
+        onClick={() => { onSort(sortKey); }}
+      >
         {label}
-        <span className="material-symbols-outlined text-sm text-slate-400">
+        <span className="material-symbols-outlined text-sm text-slate-400" aria-hidden>
           {active ? (dir === 'asc' ? 'arrow_upward' : 'arrow_downward') : 'unfold_more'}
         </span>
-      </div>
+      </button>
     </th>
   );
 }
@@ -349,22 +353,6 @@ function sortQuotes(quotes: QuoteRow[], key: QuoteSortKey, dir: SortDir): QuoteR
   });
 }
 
-function QuoteSortTh({ label, sortKey, current, dir, onSort }: {
-  label: string; sortKey: QuoteSortKey; current: QuoteSortKey; dir: SortDir; onSort: (k: QuoteSortKey) => void;
-}) {
-  const active = sortKey === current;
-  return (
-    <th className="text-left p-3 font-medium cursor-pointer select-none hover:bg-slate-100" onClick={() => { onSort(sortKey); }}>
-      <div className="flex items-center gap-1">
-        {label}
-        <span className="material-symbols-outlined text-sm text-slate-400">
-          {active ? (dir === 'asc' ? 'arrow_upward' : 'arrow_downward') : 'unfold_more'}
-        </span>
-      </div>
-    </th>
-  );
-}
-
 export function QuotesTable({ label, quotes, basePath, emptyMessage, defaultOpen = true }: {
   label: string;
   quotes: QuoteRow[];
@@ -399,14 +387,14 @@ export function QuotesTable({ label, quotes, basePath, emptyMessage, defaultOpen
           <table className="w-full text-sm">
             <thead className="bg-slate-50 sticky top-0 z-10">
               <tr>
-                <QuoteSortTh label="Name"        sortKey="name"        current={sortKey} dir={sortDir} onSort={handleSort} />
-                <QuoteSortTh label="Cost Object" sortKey="cost_object" current={sortKey} dir={sortDir} onSort={handleSort} />
-                <QuoteSortTh label="PI Name"     sortKey="pi_name"     current={sortKey} dir={sortDir} onSort={handleSort} />
-                <QuoteSortTh label="PM Designee" sortKey="pm_designee" current={sortKey} dir={sortDir} onSort={handleSort} />
-                <QuoteSortTh label="Authorized"  sortKey="limit"       current={sortKey} dir={sortDir} onSort={handleSort} />
-                <QuoteSortTh label="Allocated"   sortKey="allocated"   current={sortKey} dir={sortDir} onSort={handleSort} />
-                <QuoteSortTh label="Spent"       sortKey="spent"       current={sortKey} dir={sortDir} onSort={handleSort} />
-                <QuoteSortTh label="Usage"       sortKey="usage"       current={sortKey} dir={sortDir} onSort={handleSort} />
+                <SortTh label="Name"        sortKey="name"        current={sortKey} dir={sortDir} onSort={handleSort} />
+                <SortTh label="Cost Object" sortKey="cost_object" current={sortKey} dir={sortDir} onSort={handleSort} />
+                <SortTh label="PI Name"     sortKey="pi_name"     current={sortKey} dir={sortDir} onSort={handleSort} />
+                <SortTh label="PM Designee" sortKey="pm_designee" current={sortKey} dir={sortDir} onSort={handleSort} />
+                <SortTh label="Authorized"  sortKey="limit"       current={sortKey} dir={sortDir} onSort={handleSort} />
+                <SortTh label="Allocated"   sortKey="allocated"   current={sortKey} dir={sortDir} onSort={handleSort} />
+                <SortTh label="Spent"       sortKey="spent"       current={sortKey} dir={sortDir} onSort={handleSort} />
+                <SortTh label="Usage"       sortKey="usage"       current={sortKey} dir={sortDir} onSort={handleSort} />
               </tr>
             </thead>
             <tbody>
@@ -513,6 +501,7 @@ export function EditableRow({ label, value, displayValue, canEdit, inputType = '
                 className="border rounded px-2 py-1 w-40 text-sm"
                 value={draft}
                 placeholder={placeholder}
+                disabled={saving}
                 onChange={(e) => { setDraft(e.target.value); }}
                 ref={inputRef}
               />
@@ -527,7 +516,8 @@ export function EditableRow({ label, value, displayValue, canEdit, inputType = '
               </button>
               <button type="button"
                 onClick={() => { setEditing(false); setDraft(value); setError(null); }}
-                className="text-slate-500 hover:text-slate-700 text-sm"
+                disabled={saving}
+                className="text-slate-500 hover:text-slate-700 text-sm disabled:opacity-50"
               >
                 Cancel
               </button>
@@ -646,10 +636,12 @@ export function CreateBpModal({ basePath, fixedQuoteName, onClose, onCreated }: 
 
   useEffect(() => {
     if (!quoteName) return;
+    let current = true;
     setSelectedQuote(null);
     api.getQuote(quoteName)
-      .then(setSelectedQuote)
-      .catch(() => { setSelectedQuote(null); });
+      .then((q) => { if (current) setSelectedQuote(q); })
+      .catch(() => { if (current) setSelectedQuote(null); });
+    return () => { current = false; };
   }, [api, quoteName]);
 
   const allocated = selectedQuote?.billing_projects.reduce((s, bp) => s + (bp.limit ?? 0), 0) ?? 0;
@@ -670,7 +662,7 @@ export function CreateBpModal({ basePath, fixedQuoteName, onClose, onCreated }: 
       setError('Limit must be a non-negative number.');
       return;
     }
-    if (maxAvailable !== null && limitVal !== null && limitVal > maxAvailable) {
+    if (maxAvailable !== null && limitVal !== null && exceedsInCents(limitVal, maxAvailable)) {
       setError(`Limit cannot exceed ${fmtDollars(maxAvailable)} (remaining on this quote).`);
       return;
     }

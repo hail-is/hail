@@ -2,8 +2,8 @@ import { useState, useRef, useEffect } from 'react';
 import type { BillingProject, BillingRecord } from '../../shared/batchApi';
 import { createHailApi } from '../../shared/batchApi';
 import { userFacingErrorMessage } from '../../shared/hailApiFetch';
-import { fmtCost } from './fmt';
-import { ErrorBanner } from './shared';
+import { compareCells, fmtCost } from './fmt';
+import { ErrorBanner, SortTh } from './shared';
 import {
   type Dim, type Mode, type SpendRow,
   dimLabel, modeTabs, modeDefaultTab, tabKey, tabLabel, csvColumns, groupSpend, explicitlyManagedQuotes, memberBillingProjects, scopeRecords,
@@ -127,24 +127,7 @@ function DownloadIcon() {
   );
 }
 
-function sortVal(v: string): string | number {
-  if (v.startsWith('<$')) return Number.EPSILON;
-  return v.startsWith('$') ? parseFloat(v.replace(/[$,]/g, '')) || 0 : v;
-}
-
-function cmpVals(a: string | number, b: string | number): number {
-  return typeof a === 'number' ? a - (b as number) : (a).localeCompare(b as string);
-}
-
-function SortIndicator({ active, dir }: { active: boolean; dir: 'asc' | 'desc' }) {
-  return (
-    <span className="material-symbols-outlined text-sm text-slate-400">
-      {active ? (dir === 'asc' ? 'arrow_upward' : 'arrow_downward') : 'unfold_more'}
-    </span>
-  );
-}
-
-function SortableTable({ rows, columns }: { rows: string[][]; columns: string[] }) {
+function SortableTable({ rows, columns, numericCol }: { rows: string[][]; columns: string[]; numericCol: number }) {
   const [sortCol, setSortCol] = useState(0);
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
 
@@ -154,13 +137,12 @@ function SortableTable({ rows, columns }: { rows: string[][]; columns: string[] 
     if (sortCol === col) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
     else {
       setSortCol(col);
-      const first = rows.at(0);
-      setSortDir(first !== undefined && typeof sortVal(cell(first, col)) === 'number' ? 'desc' : 'asc');
+      setSortDir(col === numericCol ? 'desc' : 'asc');
     }
   };
 
   const sorted = [...rows].sort((a, b) => {
-    const cmp = cmpVals(sortVal(cell(a, sortCol)), sortVal(cell(b, sortCol)));
+    const cmp = compareCells(cell(a, sortCol), cell(b, sortCol), sortCol === numericCol);
     return sortDir === 'asc' ? cmp : -cmp;
   });
 
@@ -169,9 +151,7 @@ function SortableTable({ rows, columns }: { rows: string[][]; columns: string[] 
       <thead>
         <tr className="border-b bg-slate-50">
           {columns.map((col, i) => (
-            <th key={col} onClick={() => { handleSort(i); }} className="text-left p-3 font-medium cursor-pointer select-none hover:bg-slate-100">
-              <div className="flex items-center gap-1">{col}<SortIndicator active={sortCol === i} dir={sortDir} /></div>
-            </th>
+            <SortTh key={col} label={col} sortKey={i} current={sortCol} dir={sortDir} onSort={handleSort} />
           ))}
         </tr>
       </thead>
@@ -202,12 +182,17 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
   const [exportStatus, setExportStatus] = useState('');
   const exportStatusTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [bps, setBps] = useState<BillingProject[] | null>(null);
+  const [bpsError, setBpsError] = useState<string | null>(null);
 
   const isDirty = start !== appliedStart || end !== appliedEnd;
 
   const fetchData = async (startVal: string, endVal: string) => {
     if (!isValidMmddyyyy(startVal) || (endVal !== '' && !isValidMmddyyyy(endVal))) {
       setError('Dates must be valid and in MM/DD/YYYY format.');
+      return;
+    }
+    if (endVal !== '' && mmddyyyyToIso(startVal) > mmddyyyyToIso(endVal)) {
+      setError('Start must not be after End.');
       return;
     }
     setLoading(true);
@@ -230,8 +215,20 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const loadBps = () => {
+    setBpsError(null);
+    api.getBillingProjects()
+      .then(setBps)
+      .catch((e: unknown) => {
+        // Fall back to personal spend only, but say so: a failed load is not evidence of having no billing roles.
+        setBps((prev) => prev ?? []);
+        setBpsError(userFacingErrorMessage(e));
+      });
+  };
+
   useEffect(() => {
-    api.getBillingProjects().then(setBps).catch(() => { setBps([]); });
+    loadBps();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api]);
 
   const handleApply = async (e: React.FormEvent) => {
@@ -392,6 +389,12 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
       {/* RIGHT: Results */}
       <div className={`bg-slate-100 border rounded overflow-hidden lg:basis-1/2 transition-opacity ${isDirty && !loading ? 'opacity-40 pointer-events-none' : ''}`}>
         {error && <ErrorBanner message={error} />}
+        {bpsError && (
+          <div className="bg-amber-50 border border-amber-200 text-amber-800 px-4 py-2 rounded text-sm m-4 flex items-center gap-3">
+            <span>Couldn&apos;t load your billing projects, so some views may be missing: {bpsError}</span>
+            <button type="button" onClick={loadBps} className="ml-auto underline hover:text-amber-950">Retry</button>
+          </div>
+        )}
 
         {loading && (
           <div className="flex items-center justify-center p-12">
@@ -437,6 +440,7 @@ export function BillingPage({ basePath, isGlobalBm, username, initialStart, init
                 key={tabKey(dims)}
                 rows={spendRows.map((r) => [...r.keys.map((k) => k || '—'), fmtCost(r.cost) || '$0'])}
                 columns={[...dims.map(dimLabel), 'Cost']}
+                numericCol={dims.length}
               />
             </div>
           </>
