@@ -97,11 +97,20 @@ class KubeSecretManager:
             ],
         )
 
-    async def update_gsa_key_secret(self, secret: GSAKeySecret, key_data: str) -> GSAKeySecret:
+    async def update_gsa_key_secret(
+        self, secret: GSAKeySecret, key_data: str, end_of_run_messages: List[str]
+    ) -> Optional[GSAKeySecret]:
+        """Returns None if the secret no longer exists, e.g. a CI namespace was deleted since secrets were listed."""
         data = secret.to_data_dict(key_data)
-        await self.update_secret(secret.name, secret.namespace, data)
-        print(f'Updated secret {secret}')
-        return GSAKeySecret(await self.get_secret(secret.name, secret.namespace), secret.key_file_name)
+        try:
+            await self.update_secret(secret.name, secret.namespace, data)
+            print(f'Updated secret {secret}')
+            return GSAKeySecret(await self.get_secret(secret.name, secret.namespace), secret.key_file_name)
+        except kubernetes_asyncio.client.exceptions.ApiException as e:
+            if e.status != 404:
+                raise
+            end_of_run_messages.append(f'Secret {secret} disappeared before it could be updated (skipped)')
+            return None
 
     async def update_secret(self, name, namespace, data):
         await retry_transient_errors(
@@ -313,6 +322,32 @@ async def add_new_keys(
     interactive: bool,
 ):
     exclude = exclude or {}
+    end_of_run_messages: List[str] = []
+    try:
+        await _add_new_keys(
+            service_accounts,
+            iam_manager,
+            k8s_manager,
+            exclude=exclude,
+            interactive=interactive,
+            end_of_run_messages=end_of_run_messages,
+        )
+    finally:
+        if end_of_run_messages:
+            print(f'\n{WARNING_YELLOW}===== Summary: needs attention ====={ENDC}')
+            for msg in end_of_run_messages:
+                print(f'{WARNING_YELLOW}{msg}{ENDC}\n')
+
+
+async def _add_new_keys(
+    service_accounts: List[ServiceAccount],
+    iam_manager: IAMManager,
+    k8s_manager: KubeSecretManager,
+    *,
+    exclude: Set[RotationState],
+    interactive: bool,
+    end_of_run_messages: List[str],
+):
     service_accounts_under_consideration = [
         sa for sa in service_accounts if not sa.disabled and sa.rotation_state() not in exclude
     ]
@@ -332,12 +367,14 @@ async def add_new_keys(
         new_key, key_data = await iam_manager.create_new_key(sa)
         sa.add_new_key(new_key)
         print(f'Created new key: {new_key.id}')
-        new_secrets = await asyncio.gather(*[k8s_manager.update_gsa_key_secret(s, key_data) for s in sa.kube_secrets])
-        sa.kube_secrets = list(new_secrets)
+        new_secrets = await asyncio.gather(*[
+            k8s_manager.update_gsa_key_secret(s, key_data, end_of_run_messages) for s in sa.kube_secrets
+        ])
+        sa.kube_secrets = [s for s in new_secrets if s is not None]
         sa.list_keys(sys.stdout)
         followup = next((msg for prefix, msg in FOLLOWUP_REQUIRED.items() if sa.username().startswith(prefix)), None)
         if followup:
-            print(f'{WARNING_YELLOW}{followup}{ENDC}')
+            end_of_run_messages.append(f'{sa.email}:\n{followup}')
 
 
 async def delete_old_keys(
@@ -450,7 +487,7 @@ async def main():
                 exclude={RotationState.UP_TO_DATE, RotationState.IN_PROGRESS, RotationState.READY_FOR_DELETE},
                 interactive=False,
             )
-        if action == 'interactive-update':
+        elif action == 'interactive-update':
             await add_new_keys(service_accounts, iam_manager, k8s_manager, interactive=True)
         elif action == 'delete':
             await delete_old_keys(service_accounts, iam_manager, interactive=True)
