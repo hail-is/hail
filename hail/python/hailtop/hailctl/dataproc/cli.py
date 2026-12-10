@@ -112,6 +112,10 @@ def start(
     region: Ann[Optional[str], Opt(help='Compute region for the cluster.')] = None,
     zone: ZoneOption = None,
     properties: Ann[Optional[str], Opt(help='Additional configuration properties for the cluster.')] = None,
+    labels: Ann[
+        Optional[str],
+        Opt(help='Comma-separated cluster labels. Defaults to a creator label when gcloud has an active account.'),
+    ] = None,
     metadata: Ann[Optional[str], Opt(help='Comma-separated list of metadata to add: KEY1=VALUE1,KEY2=VALUE2')] = None,
     packages: Ann[
         Optional[str],
@@ -243,6 +247,7 @@ def start(
         requester_pays_allow_annotation_db,
         debug_mode,
         use_gcloud_beta,
+        labels=labels,
     )
 
 
@@ -319,6 +324,7 @@ def submit(
     dry_run: DryRunOption = False,
     region: Ann[Optional[str], Opt(help='Compute region for the cluster.')] = None,
     project: Ann[Optional[str], Opt(help='GCP project for the cluster.')] = None,
+    labels: Ann[Optional[str], Opt(help='Comma-separated labels in key=value form for the Dataproc job.')] = None,
     arguments: Ann[
         Optional[List[str]], Arg(help='You should use -- if you want to pass option-like arguments through.')
     ] = None,
@@ -344,6 +350,7 @@ def submit(
         region,
         project,
         [*(arguments or []), *ctx.args],
+        labels=labels,
     )
 
 

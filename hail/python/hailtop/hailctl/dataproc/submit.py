@@ -17,6 +17,7 @@ def submit(
     region: Optional[str],
     project: Optional[str],
     pass_through_args: List[str],
+    labels: Optional[str] = None,
 ):
     print("Submitting to cluster '{}'...".format(name))
 
@@ -70,6 +71,9 @@ def submit(
 
     if project:
         cmd.append('--project={}'.format(project))
+
+    if labels:
+        cmd.append(f"--labels={labels}")
 
     # append arguments to pass to the Hail script
     if pass_through_args:

@@ -172,3 +172,21 @@ def test_master_tags_zone(gcloud_run):
 def test_master_tags_dry_run(gcloud_run):
     runner.invoke(cli.app, ['start', 'test-cluster', '--master-tags=foo', '--dry-run'])
     assert gcloud_run.call_count == 0
+
+
+def test_cluster_labels_include_creator(gcloud_run, gcloud_config):
+    gcloud_config["account"] = "test-user@hail.is"
+    result = runner.invoke(cli.app, ["start", "my-cluster", "--labels=team=research,env=test"])
+    assert result.exit_code == 0, result.output
+    command = gcloud_run.call_args.args[0]
+    assert [arg for arg in command if arg.startswith("--labels=")] == [
+        "--labels=creator=test-user_hail_is,team=research,env=test"
+    ]
+
+
+def test_cluster_labels_without_creator(gcloud_run, gcloud_config):
+    gcloud_config["account"] = None
+    result = runner.invoke(cli.app, ["start", "my-cluster", "--labels=team=research"])
+    assert result.exit_code == 0, result.output
+    command = gcloud_run.call_args.args[0]
+    assert [arg for arg in command if arg.startswith("--labels=")] == ["--labels=team=research"]
