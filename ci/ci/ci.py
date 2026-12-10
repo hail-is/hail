@@ -625,9 +625,17 @@ async def openapi(request):
 
 
 gh_router = gh_routing.Router()
+# Event types with a registered handler; only these are recorded in LAST_WEBHOOK_MS, so request-supplied event names
+# can't grow it.
+HANDLED_GITHUB_EVENTS: Set[str] = set()
 
 
-@gh_router.register('pull_request')
+def handles_github_event(event_type: str):
+    HANDLED_GITHUB_EVENTS.add(event_type)
+    return gh_router.register(event_type)
+
+
+@handles_github_event('pull_request')
 async def pull_request_callback(event):
     gh_pr = event.data['pull_request']
     number = gh_pr['number']
@@ -640,7 +648,7 @@ async def pull_request_callback(event):
             )
 
 
-@gh_router.register('push')
+@handles_github_event('push')
 async def push_callback(event):
     data = event.data
     ref = data['ref']
@@ -655,7 +663,7 @@ async def push_callback(event):
                 )
 
 
-@gh_router.register('pull_request_review')
+@handles_github_event('pull_request_review')
 async def pull_request_review_callback(event):
     gh_pr = event.data['pull_request']
     number = gh_pr['number']
@@ -686,7 +694,8 @@ async def record_github_webhook_rejection(db: Database, message: str):
 
 async def dispatch_github_event(app: web.Application, event: gh_sansio.Event):
     event.app = app  # type: ignore
-    app[AppKeys.LAST_WEBHOOK_MS][event.event] = time_msecs()
+    if event.event in HANDLED_GITHUB_EVENTS:
+        app[AppKeys.LAST_WEBHOOK_MS][event.event] = time_msecs()
     await gh_router.dispatch(event)
 
 
