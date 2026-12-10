@@ -54,7 +54,9 @@ make update-gateways-envoy
 ```
 
 This updates the image tag in `gateway/deployment.yaml` and `internal-gateway/deployment.yaml`
-and deploys both gateways via `kubectl apply`.
+and deploys both gateways via `kubectl apply`. It also bumps the Envoy sidecars in
+`batch/deployment.yaml`, `grafana/deployment.yaml` and `prometheus/prometheus.yaml` so every Envoy
+stays on one version; those are CI-deployed, so they roll out when the change merges.
 
 ### Deploying gateway changes
 

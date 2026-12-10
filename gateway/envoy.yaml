@@ -105,13 +105,12 @@ data:
                         cluster: auth
                         timeout: 0.25s
                       path_prefix: /api/v1alpha/verify_system_permission?permission=access_developer_environments&url=
-                      authorization_request:
-                        allowed_headers:
-                          patterns:
-                            - exact: "Cookie"
-                              ignore_case: true
-                            - exact: "X-Hail-Internal-Authorization"
-                              ignore_case: true
+                    allowed_headers:
+                      patterns:
+                        - exact: "Cookie"
+                          ignore_case: true
+                        - exact: "X-Hail-Internal-Authorization"
+                          ignore_case: true
                 - name: envoy.filters.http.local_ratelimit
                   typed_config:
                     "@type": type.googleapis.com/envoy.extensions.filters.http.local_ratelimit.v3.LocalRateLimit
@@ -132,7 +131,7 @@ data:
                     - header:
                         key: "Location"
                         value: "https://auth.{{ domain }}/login?https://:authority:path"
-                      append: false
+                      append_action: OVERWRITE_IF_EXISTS_OR_ADD
                   status_code: 302
           transport_socket:
             name: envoy.transport_sockets.tls

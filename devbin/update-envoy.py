@@ -9,6 +9,9 @@ REPO_ROOT = Path(__file__).parent.parent
 ENVOY_IMAGE_FILES = [
     REPO_ROOT / 'gateway/deployment.yaml',
     REPO_ROOT / 'internal-gateway/deployment.yaml',
+    REPO_ROOT / 'batch/deployment.yaml',
+    REPO_ROOT / 'grafana/deployment.yaml',
+    REPO_ROOT / 'prometheus/prometheus.yaml',
     REPO_ROOT / 'docker/third-party/images.txt',
 ]
 ENVOY_IMAGE_RE = re.compile(r'envoyproxy/envoy:v(?P<series>\d+\.\d+)\.(?P<patch>\d+)')
