@@ -1,13 +1,13 @@
 #!/bin/bash
 # Starts one job from the letsencrypt CronJob, waits for it to finish and prints its logs.
-# With DRY_RUN set, the job runs the challenge against the Let's Encrypt staging server and
+# With FORCE set, the job requests a certificate even when the current one is not due. With
+# DRY_RUN set, the job runs the challenge against the Let's Encrypt staging server and
 # changes nothing.
 set -ex
 
 # The letsencrypt Service sends challenge requests to every pod labeled app=letsencrypt, so
-# a second pod makes both fail validation. Two jobs that overlap can also leave the gateway
-# serving an older certificate. This does not stop the schedule from starting a job while
-# this one runs.
+# a second pod makes both fail validation. This does not stop the schedule from starting a
+# job while this one runs.
 ACTIVE=$(kubectl -n default get pods -l app=letsencrypt \
     --field-selector=status.phase!=Succeeded,status.phase!=Failed -o name)
 if [[ -n $ACTIVE ]]; then
