@@ -5,7 +5,7 @@ Hail uses Let's Encrypt certificates for the gateway pod.
 
 ## Context: Description of the Let's Encrypt Job
 
-All Hail services under the hail.is domain share a single SSL certificate with multiple Subject Alternative Names (SANs). 
+All Hail services under the hail.is domain share a single SSL certificate with multiple Subject Alternative Names (SANs).
 Certificates are obtained from Let's Encrypt. Every ninety (90) days, the following process is triggered when you execute make -C letsencrypt as described in the next section:
 
 - A Docker container based on certbot/certbot is built and deployed as a Kubernetes pod [ref](https://github.com/hail-is/hail/blob/main/letsencrypt/Dockerfile)
@@ -35,9 +35,9 @@ Certificates must be updated once per cluster.
 
 ### Setting the `kubectl` Context
 
-Why? 
+Why?
 
-1. We will be using the letsencrypt image to create a job instance in kubernetes.  
+1. We will be using the letsencrypt image to create a job instance in kubernetes.
 2. The job updates the `letsencrypt-config` secret, which the gateway pods read.
 
 See [Setting the `kubectl` Context](setting_the_kubectl_context.md).
@@ -81,7 +81,8 @@ kubectl -n default get secret letsencrypt-config -o jsonpath='{.data.fullchain\.
 The gateway does not need a restart. The kubelet updates the mounted secret within a minute or two, and
 Envoy then reloads the certificate. Check that the gateway serves the new serial:
 
-```
+```sh
+DOMAIN=$(kubectl get secret -n default global-config --template='{{.data.domain}}' | base64 -d)
 openssl s_client -connect $DOMAIN:443 -servername $DOMAIN </dev/null 2>/dev/null \
   | openssl x509 -noout -serial -dates
 ```
