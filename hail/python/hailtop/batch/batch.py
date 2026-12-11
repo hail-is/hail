@@ -709,6 +709,13 @@ class Batch:
             If `True`, print debugging output.
         delete_scratch_on_exit:
             If `True`, delete temporary directories with intermediate files.
+            If you add jobs to this batch and submit it again, those jobs
+            cannot use intermediate files from the previous run's scratch
+            directory. Use :meth:`.Batch.write_output` before the earlier run
+            to save results to a durable location, then use
+            :meth:`.Batch.read_input` to read them back for the later jobs.
+            Setting this option to `False` retains the earlier scratch data
+            but does not make later submissions reuse that directory.
         backend_kwargs:
             See :meth:`.Backend._run` for backend-specific arguments.
         """
