@@ -27,6 +27,8 @@ spec:
           containers:
           - name: letsencrypt
             image: {{ letsencrypt_image.image }}
+            # Best practice, but the certbot container runs as root, so *shrug*
+            allowPrivilegeEscalation: false
             command:
               - "/bin/sh"
               - "/letsencrypt.sh"
