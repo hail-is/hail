@@ -699,7 +699,10 @@ def regenerate(cluster, ci):
             f'  Backups in {cluster.namespace} are labelled {BACKUP_LABEL}={stamp}.'
             f' Once satisfied, run with --cleanup-backups{cluster.flag()}.'
         )
-        print(f'  Next refresh due by {next_refresh} (the root expires after {ROOT_DAYS} days).')
+        print(
+            f'  Next refresh recommended by {next_refresh} (to give buffer between renewal and expiry).'
+            f' The root expires on {cert_not_after(root_pem).date()}.'
+        )
     else:
         print()
         print('Finished with problems (see above).')
