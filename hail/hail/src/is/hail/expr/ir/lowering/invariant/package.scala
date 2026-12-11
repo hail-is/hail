@@ -1,10 +1,10 @@
 package is.hail.expr.ir.lowering
 
+import is.hail.HailFeatureFlags.Invariant.StrictInvariants
 import is.hail.backend.ExecuteContext
 import is.hail.expr.ir._
 import is.hail.expr.ir.NormalizeNames.needsRenaming
 import is.hail.expr.ir.defs.ApplyIR
-import is.hail.expr.ir.lowering.invariant.Flags.StrictInvariants
 import is.hail.utils.StackSafe._
 import is.hail.utils.TimedBlock
 import is.hail.utils.implicits.toRichPredicate
@@ -14,10 +14,6 @@ import scala.collection.mutable
 import sourcecode.Enclosing
 
 package invariant {
-  object Flags {
-    val StrictInvariants = "strict_invariants"
-  }
-
   class UnsatisfiedInvariantError(msg: String) extends AssertionError(msg)
 
   sealed abstract class Invariant {

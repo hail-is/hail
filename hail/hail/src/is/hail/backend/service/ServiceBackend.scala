@@ -1,11 +1,11 @@
 package is.hail.backend.service
 
-import is.hail.{Revision, SparkVersion}
+import is.hail.{HailFeatureFlags, Revision, SparkVersion}
+import is.hail.HailFeatureFlags.ExecutionCache.UseFastRestarts
+import is.hail.HailFeatureFlags.ServiceBackend.UseAsyncProfiler
 import is.hail.backend._
 import is.hail.backend.Backend.PartitionFn
-import is.hail.backend.ExecutionCache.Flags.UseFastRestarts
 import is.hail.backend.local.LocalTaskContext
-import is.hail.backend.service.ServiceBackend.Flags._
 import is.hail.collection.FastSeq
 import is.hail.expr.Validate
 import is.hail.expr.ir.{
@@ -33,10 +33,6 @@ import java.util.concurrent.{ExecutorCompletionService, Executors}
 import com.fasterxml.jackson.core.StreamReadConstraints
 
 object ServiceBackend {
-  object Flags {
-    val UseAsyncProfiler = "profile"
-  }
-
   // Chosen (somewhat arbitrarily) to limit the amount of memory the driver
   // needs to execute range_table(10_000).repartition(10_000)._force_count()
   // so that it can run on "standard" workers without performance overhead.
@@ -454,7 +450,7 @@ class ServiceBackend(
 
       val queryID = Backend.nextID()
       logger.info(s"starting execution of query $queryID of initial size ${IRSize(ir)}")
-      if (ctx.flags.isDefined(ExecutionCache.Flags.UseFastRestarts))
+      if (ctx.flags.isDefined(HailFeatureFlags.ExecutionCache.UseFastRestarts))
         ctx.irMetadata.semhash = SemanticHash(ctx, ir)
       val res = _jvmLowerAndExecute(ctx, ir)
       logger.info(s"finished execution of query $queryID")
