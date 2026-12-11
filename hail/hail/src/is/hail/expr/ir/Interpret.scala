@@ -337,6 +337,16 @@ object Interpret extends Logging {
               case 0 => throw new UnsupportedOperationException("Iota step cannot be 0")
               case step: Int => Range(start, if (step < 0) Int.MinValue else Int.MaxValue, step)
             }
+          case start: Long =>
+            interpret(step_, env, args) match {
+              case null => null
+              case 0L => throw new UnsupportedOperationException("Iota step cannot be 0")
+              case step: Long =>
+                new IndexedSeq[Long] {
+                  override def length: Int = Int.MaxValue
+                  override def apply(i: Int): Long = start + i.toLong * step
+                }
+            }
         }
       case StreamRange(start, stop, step, _, errorID) =>
         val startValue = interpret(start, env, args)
