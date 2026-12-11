@@ -1,7 +1,6 @@
 package is.hail.expr.ir
 
 import is.hail.collection.implicits.toRichIndexedSeqAnyRef
-import is.hail.expr.ir.defs.Block
 import is.hail.types.virtual.{Type, VType}
 import is.hail.utils.StackSafe._
 
@@ -36,38 +35,31 @@ abstract class BaseIR(final val tag: Tag) {
   // New sentinel values can be obtained by `nextFlag` on `IRMetadata`.
   var mark: Int = 0
 
+  private def rebuilt(cs: IndexedSeq[BaseIR], newChildren: IndexedSeq[BaseIR]): BaseIR =
+    if (cs.elementsSameObjects(newChildren)) this else copyWithNewChildren(newChildren)
+
   def mapChildrenWithIndex(f: (BaseIR, Int) => BaseIR): BaseIR = {
-    val newChildren = childrenSeq.view.zipWithIndex.map(f.tupled).to(ArraySeq)
-    if (childrenSeq.elementsSameObjects(newChildren))
-      this
-    else
-      copyWithNewChildren(newChildren)
+    val cs = childrenSeq
+    if (cs.isEmpty) this
+    else rebuilt(cs, cs.view.zipWithIndex.map(f.tupled).to(ArraySeq))
   }
 
   def mapChildren(f: BaseIR => BaseIR): BaseIR = {
-    val newChildren = childrenSeq.map(f)
-    if (childrenSeq.elementsSameObjects(newChildren))
-      this
-    else
-      copyWithNewChildren(newChildren)
+    val cs = childrenSeq
+    if (cs.isEmpty) this
+    else rebuilt(cs, cs.map(f))
   }
 
   def mapChildrenWithIndexStackSafe(f: (BaseIR, Int) => StackFrame[BaseIR]): StackFrame[BaseIR] = {
-    childrenSeq.iterator.zipWithIndex.map(f.tupled).collectRecur.map { newChildren =>
-      if (childrenSeq.elementsSameObjects(newChildren))
-        this
-      else
-        copyWithNewChildren(newChildren)
-    }
+    val cs = childrenSeq
+    if (cs.isEmpty) done(this)
+    else cs.iterator.zipWithIndex.map(f.tupled).collectRecur.map(rebuilt(cs, _))
   }
 
   def mapChildrenStackSafe(f: BaseIR => StackFrame[BaseIR]): StackFrame[BaseIR] = {
-    childrenSeq.mapRecur(f).map { newChildren =>
-      if (childrenSeq.elementsSameObjects(newChildren))
-        this
-      else
-        copyWithNewChildren(newChildren)
-    }
+    val cs = childrenSeq
+    if (cs.isEmpty) done(this)
+    else cs.mapRecur(f).map(rebuilt(cs, _))
   }
 
   def forEachChildWithEnv[E[_]: Scopes, A](
@@ -76,14 +68,34 @@ abstract class BaseIR(final val tag: Tag) {
     v: (Name, Type) => A
   )(
     f: (BaseIR, E[A]) => Unit
-  ): Unit =
-    this match {
-      case b: Block =>
-        ChildEnv.walkBlock(b, env)(v) { (c, _, ce) => f(c, ce); c }
-      case _ =>
-        for (i <- childrenSeq.indices)
-          f(childrenSeq(i), ChildEnv.get(env, this, childrenSeq, i)(v))
+  ): Unit = {
+    val cs = childrenSeq
+    var acc = env
+    var i = 0
+    while (i < cs.length) {
+      f(cs(i), ChildEnv.get(acc, this, cs, i)(v))
+      acc = ChildEnv.advance(acc, this, cs, i)(v)
+      i += 1
     }
+  }
+
+  def existsChildWithEnv[E[_]: Scopes, A](
+    env: E[A]
+  )(
+    v: (Name, Type) => A
+  )(
+    p: (BaseIR, E[A]) => Boolean
+  ): Boolean = {
+    val cs = childrenSeq
+    var acc = env
+    var i = 0
+    while (i < cs.length) {
+      if (p(cs(i), ChildEnv.get(acc, this, cs, i)(v))) return true
+      acc = ChildEnv.advance(acc, this, cs, i)(v)
+      i += 1
+    }
+    false
+  }
 
   def mapChildrenWithEnv[E[_]: Scopes, A](
     env: E[A]
@@ -92,16 +104,20 @@ abstract class BaseIR(final val tag: Tag) {
   )(
     f: (BaseIR, E[A]) => BaseIR
   ): BaseIR = {
-    val newChildren = childrenSeq.toArray
-    val cs = ArraySeq.unsafeWrapArray(newChildren)
-    this match {
-      case b: Block =>
-        ChildEnv.walkBlock(b, env)(v) { (c, i, ce) => newChildren(i) = f(c, ce); newChildren(i) }
-      case _ =>
-        for (i <- newChildren.indices)
-          newChildren(i) = f(newChildren(i), ChildEnv.get(env, this, cs, i)(v))
+    val children = childrenSeq
+    if (children.isEmpty) this
+    else {
+      val newChildren = children.toArray
+      val cs = ArraySeq.unsafeWrapArray(newChildren)
+      var acc = env
+      var i = 0
+      while (i < newChildren.length) {
+        newChildren(i) = f(newChildren(i), ChildEnv.get(acc, this, cs, i)(v))
+        acc = ChildEnv.advance(acc, this, cs, i)(v)
+        i += 1
+      }
+      rebuilt(children, cs)
     }
-    if (childrenSeq.elementsSameObjects(cs)) this else copyWithNewChildren(cs)
   }
 
   def mapChildrenWithEnvStackSafe[E[_]: Scopes, A](
@@ -111,22 +127,17 @@ abstract class BaseIR(final val tag: Tag) {
   )(
     f: (BaseIR, E[A]) => StackFrame[BaseIR]
   ): StackFrame[BaseIR] = {
-    val newChildren = childrenSeq.toArray
-    val cs = ArraySeq.unsafeWrapArray(newChildren)
-
-    val walk =
-      this match {
-        case b: Block =>
-          ChildEnv.walkBlockStackSafe(b, env)(v) { (c, i, ce) =>
-            f(c, ce).map { c2 => newChildren(i) = c2; c2 }
-          }
-        case _ =>
-          newChildren.indices.foreachRecur { i =>
-            f(newChildren(i), ChildEnv.get(env, this, cs, i)(v)).map(newChildren(i) = _)
-          }
-      }
-
-    walk.map(_ => if (childrenSeq.elementsSameObjects(cs)) this else copyWithNewChildren(cs))
+    val children = childrenSeq
+    if (children.isEmpty) done(this)
+    else {
+      val newChildren = children.toArray
+      val cs = ArraySeq.unsafeWrapArray(newChildren)
+      var acc = env
+      times(newChildren.length) { i =>
+        if (i > 0) acc = ChildEnv.advance(acc, this, cs, i - 1)(v)
+        f(newChildren(i), ChildEnv.get(acc, this, cs, i)(v)).map(newChildren(i) = _)
+      }.map(_ => rebuilt(children, cs))
+    }
   }
 
   def forEachChildWithEnvStackSafe[E[_]: Scopes, A](
@@ -135,15 +146,17 @@ abstract class BaseIR(final val tag: Tag) {
     v: (Name, Type) => A
   )(
     f: (BaseIR, Int, E[A]) => StackFrame[Unit]
-  ): StackFrame[Unit] =
-    this match {
-      case b: Block =>
-        ChildEnv.walkBlockStackSafe(b, env)(v)((c, i, ce) => f(c, i, ce).map(_ => c))
-      case _ =>
-        childrenSeq.indices.foreachRecur { i =>
-          f(childrenSeq(i), i, ChildEnv.get(env, this, childrenSeq, i)(v))
-        }
+  ): StackFrame[Unit] = {
+    val cs = childrenSeq
+    if (cs.isEmpty) done(())
+    else {
+      var acc = env
+      times(cs.length) { i =>
+        if (i > 0) acc = ChildEnv.advance(acc, this, cs, i - 1)(v)
+        f(cs(i), i, ChildEnv.get(acc, this, cs, i)(v))
+      }
     }
+  }
 }
 
 trait PreservesRowsOrCols extends BaseIR {

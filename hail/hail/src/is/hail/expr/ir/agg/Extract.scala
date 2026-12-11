@@ -492,7 +492,7 @@ object Extract {
 
     val postAggIR = extract(
       ir,
-      BindingEnv.empty.createAgg.createScan.bindEval(resultName, BindingState.result(isScan)),
+      BindingEnv.noBindings.bindEval(resultName, BindingState.result(isScan)),
       initBindings,
       initBuilder,
       seqBuilder,

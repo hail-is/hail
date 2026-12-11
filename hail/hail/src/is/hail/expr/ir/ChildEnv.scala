@@ -7,15 +7,15 @@ import is.hail.expr.ir.defs._
 import is.hail.types.tcoerce
 import is.hail.types.virtual._
 import is.hail.types.virtual.TIterable.elementType
-import is.hail.utils.StackSafe._
 
 import scala.annotation.switch
 
 object ChildEnv {
 
-  /** Returns the env of the `i`th child of `ir` given the env `e` of `ir`. `v` makes the value each
-    * name is bound to.
-    */
+  // The env that child `i` of `ir` sees. `v` makes the value each name is bound to.
+  //
+  // `e` is `ir`'s env. For a `Block`, `e` must also hold the bindings before child `i`: walk the
+  // children in order and call `advance` after each one, as `BaseIR`'s walkers do.
   def get[E[_]: Scopes, A](e: E[A], ir: BaseIR, i: Int)(v: (Name, Type) => A): E[A] =
     get(e, ir, ir.children.toIndexedSeq, i)(v)
 
@@ -41,6 +41,26 @@ object ChildEnv {
       case _ => e
     }
 
+  // The env to give `get` for child `i + 1`, once `cs(i)` is child `i`'s final form.
+  //
+  // Adds binding `i` for a `Block`. Returns `acc` unchanged for every other node, because they
+  // bind names from their children's types, which `get` reads from `cs`.
+  def advance[E[_]: Scopes, A](
+    acc: E[A],
+    ir: BaseIR,
+    cs: IndexedSeq[BaseIR],
+    i: Int,
+  )(
+    v: (Name, Type) => A
+  ): E[A] =
+    ir match {
+      case b: Block if i < b.bindings.length =>
+        val Binding(name, _, scope) = b.bindings(i)
+        acc.bind(scope, FastSeq(name -> v(name, typ(cs(i)))))
+      case _ =>
+        acc
+    }
+
   private def getCore[E[_]: Scopes, A](
     e: E[A],
     ir: BaseIR,
@@ -51,7 +71,8 @@ object ChildEnv {
   ): E[A] =
     (ir.tag.toInt: @switch) match {
       case Tag.Block =>
-        block(e, i, ir.asInstanceOf[Block].bindings)(v)
+        val bindings = ir.asInstanceOf[Block].bindings
+        if (i < bindings.length) Binds.aggSeq(e, bindings(i).scope) else e
       case Tag.TailLoop =>
         val x = ir.asInstanceOf[TailLoop]
         tailLoop(e, i, x.name, x.params.map(_._1), x.resultType, cs)(v)
@@ -320,44 +341,6 @@ object ChildEnv {
       else if (scope == s) e.bind(EVAL, FastSeq(name -> v(name, expr.typ)))
       else e
     }
-  }
-
-  /** Walks Block `b`'s children (each binding's value, then the body), threading `b`'s env so the
-    * walk is linear in its bindings. `f` takes child `i`, `i` and child `i`'s env, and returns
-    * child `i`'s final form, whose type binding `i` binds.
-    */
-  def walkBlock[E[_]: Scopes, A](
-    b: Block,
-    e: E[A],
-  )(
-    v: (Name, Type) => A
-  )(
-    f: (BaseIR, Int, E[A]) => BaseIR
-  ): Unit = {
-    var env = e
-    for (i <- b.bindings.indices) {
-      val Binding(name, value, scope) = b.bindings(i)
-      val c = f(value, i, Binds.aggSeq(env, scope))
-      env = env.bind(scope, FastSeq(name -> v(name, typ(c))))
-    }
-    f(b.body, b.bindings.length, env): Unit
-  }
-
-  def walkBlockStackSafe[E[_]: Scopes, A](
-    b: Block,
-    e: E[A],
-  )(
-    v: (Name, Type) => A
-  )(
-    f: (BaseIR, Int, E[A]) => StackFrame[BaseIR]
-  ): StackFrame[Unit] = {
-    var env = e
-    b.bindings.indices.foreachRecur { i =>
-      val Binding(name, value, scope) = b.bindings(i)
-      f(value, i, Binds.aggSeq(env, scope)).map { c =>
-        env = env.bind(scope, FastSeq(name -> v(name, typ(c))))
-      }
-    }.flatMap(_ => f(b.body, b.bindings.length, env).map(_ => ()))
   }
 
   def tailLoop[E[_]: Scopes, A](

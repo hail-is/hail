@@ -30,11 +30,6 @@ object Simplify {
       case bmir: BlockMatrixIR => simplifyBlockMatrix(ctx, bmir)
     }
 
-  // Does child i of ir bind name in eval?
-  private[this] def bindsEval(ir: IR, name: Name, i: Int): Boolean =
-    ChildEnv.get(BindingEnv.empty[Unit].createAgg.createScan, ir, i)((_, _) => ())
-      .eval.contains(name)
-
   private[this] def visitNode[T <: BaseIR](
     transform: (ExecuteContext, T) => Option[T],
     post: => (ExecuteContext, T) => T,
@@ -1147,26 +1142,20 @@ object Simplify {
                     val r = Ref(name, x.typ)
                     val nfSet = newFields.map(_._1).toSet
 
-                    def allRefsCanBePassedThrough(ir1: IR): Boolean = ir1 match {
-                      case GetField(`r`, _) => true
+                    def hasUnfixableRef(ir1: IR): Boolean = ir1 match {
+                      case GetField(`r`, _) => false
                       case InsertFields(`r`, inserted, _) =>
-                        inserted.forall { case (_, toInsert) =>
-                          allRefsCanBePassedThrough(toInsert)
+                        inserted.exists { case (_, toInsert) => hasUnfixableRef(toInsert) }
+                      case SelectFields(`r`, fds) => fds.exists(nfSet.contains)
+                      case `r` => true
+                      case _ =>
+                        ir1.existsChildWithEnv(BindingEnv.noBindings[Unit])((_, _) => ()) {
+                          case (child: IR, e) => !e.eval.contains(name) && hasUnfixableRef(child)
+                          case _ => false
                         }
-                      case SelectFields(`r`, fds) => fds.forall(f => !nfSet.contains(f))
-                      case `r` => false
-                      case _: TableAggregate => true
-                      case _: MatrixAggregate => true
-                      case _ => ir1.children
-                          .zipWithIndex
-                          .forall {
-                            case (child: IR, idx) =>
-                              bindsEval(ir1, name, idx) || allRefsCanBePassedThrough(child)
-                            case _ => true
-                          }
                     }
 
-                    allRefsCanBePassedThrough(Block(after, body))
+                    !hasUnfixableRef(Block(after, body))
                   } =>
                 val fieldNames = newFields.map(_._1)
                 val newFieldMap = newFields.toMap
@@ -1205,9 +1194,7 @@ object Simplify {
                   case ta: TableAggregate => ta
                   case ma: MatrixAggregate => ma
                   case _ =>
-                    ir1.mapChildrenWithEnv(BindingEnv.empty[Unit].createAgg.createScan)((_, _) =>
-                      ()
-                    ) {
+                    ir1.mapChildrenWithEnv(BindingEnv.noBindings[Unit])((_, _) => ()) {
                       case (child: IR, e) => if (e.eval.contains(name)) child else rewrite(child)
                       case (child, _) => child
                     }
