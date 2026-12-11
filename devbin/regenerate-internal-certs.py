@@ -15,7 +15,8 @@ Default (regenerate):
 Services cache their TLS config at startup, so nothing breaks until a pod restarts. The outage runs from the
 secret swap until every workload has restarted; step 4 does both without pausing in between.
 CI is frozen so a deploy's create_certs step can't re-sign certificates against the old root mid-swap; if anything
-goes wrong CI is left frozen, to be unfrozen once things are fixed (a deploy would undo a --rollback).
+goes wrong after this script froze CI it is left frozen, to be unfrozen once things are fixed (a deploy would undo a
+--rollback). A CI that was already frozen is always left frozen.
 Keys are generated in a private temporary directory that is deleted on exit. See dev-docs/services/tls-cookbook.md.
 """
 
@@ -32,7 +33,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from contextlib import suppress
 from functools import partial
 from pathlib import Path
 
@@ -109,12 +109,27 @@ def fail(message):
     sys.exit(1)
 
 
+def save_output(text):
+    """Write command output that may contain secret data to a private file kept after exit; return its path."""
+    fd, path = tempfile.mkstemp(prefix='hail-certs-error-', suffix='.log')
+    with open(fd, 'w', encoding='utf-8') as f:
+        f.write(text)
+    return path
+
+
+def output_saved_message(what, text):
+    path = save_output(text)
+    return f'{what} failed. Its output may contain secret data, so it is not shown; see {path} (delete it when done).'
+
+
 class CiFreeze:
     """Freeze CI merges and deploys around a swap, via the CI API with the caller's Hail credentials."""
 
-    def __init__(self, enabled):
+    def __init__(self, enabled, cluster):
         self.enabled = enabled
+        self.cluster = cluster
         self.froze_it = False
+        self.freeze_unknown = False
         hailctl = Path(sys.executable).parent / 'hailctl'
         self.hailctl = str(hailctl) if hailctl.exists() else shutil.which('hailctl')
 
@@ -134,10 +149,27 @@ class CiFreeze:
         ]
         return result['frozen'], running
 
+    def check_same_cluster(self):
+        """hailctl reaches CI through the Hail deploy config, kubectl through its context: make sure they agree."""
+        try:
+            from hailtop.config import get_deploy_config  # pylint: disable=import-outside-toplevel
+        except ImportError as e:
+            raise RuntimeError(f'hailtop not importable (activate the repo venv): {e}') from e
+        ci_host = get_deploy_config().with_default_namespace('default').domain('ci')
+        domain = self.cluster.read_secret_file('global-config', 'domain')
+        if ci_host != f'ci.{domain}':
+            raise RuntimeError(f'the Hail deploy config points CI at {ci_host}, but kubectl\'s cluster is {domain}')
+        return f'{ci_host}, matches the kubectl cluster'
+
     def check(self):
         """Discovery: show CI's state and stop if a deploy is running."""
         if not self.enabled:
             return
+
+        try:
+            spin('  CI address', self.check_same_cluster)
+        except RuntimeError as e:
+            fail(f'CI check failed: {e}\nPoint kubectl and the Hail deploy config at the same deployment.')
 
         def get():
             frozen, running = self.status()
@@ -158,13 +190,25 @@ class CiFreeze:
             frozen, _ = self.status()
             if frozen:
                 return 'already frozen (will be left frozen)'
-            self.api('/api/v1alpha/freeze', method='POST')
+            try:
+                self.api('/api/v1alpha/freeze', method='POST')
+            except RuntimeError:
+                # CI records the freeze before replying, so a lost reply may still have frozen it.
+                try:
+                    self.froze_it = self.status()[0]
+                except RuntimeError:
+                    self.freeze_unknown = True
+                raise
             self.froze_it = True
             return 'frozen'
 
         try:
             spin('  freezing CI', do_freeze)
         except RuntimeError as e:
+            self.note_left_frozen()
+            if self.freeze_unknown:
+                print('  CI may have been frozen anyway: check the CI page, and if so unfreeze it with:')
+                print('    hailctl curl default ci /api/v1alpha/unfreeze -X POST')
             fail(f'Freezing CI failed: {e}\nNothing in the cluster has changed except the backups.')
 
         # A deploy may have started between the discovery check and the freeze.
@@ -180,17 +224,37 @@ class CiFreeze:
             self.unfreeze()
             fail(f'{e}\nNothing in the cluster has changed except the backups. Rerun once it finishes.')
 
+        # CI only shows a deploy once its batch is submitted, so one that started just before the freeze can be missed.
+        print('  A deploy that started just before the freeze may not show up yet. Check on the CI page that nothing')
+        print('  merged to main in the last 5 minutes without its deploy showing as started.')
+        try:
+            confirm('  Confirm nothing merged recently: continue?')
+        except SystemExit:
+            self.unfreeze()
+            raise
+
     def unfreeze(self):
+        """Undo this script's freeze, if any; return False if CI is left frozen when it should not be."""
         if not self.froze_it:
-            return
+            return True
 
         def do_unfreeze():
-            with suppress(RuntimeError):  # already unfrozen by someone else
+            try:
                 self.api('/api/v1alpha/unfreeze', method='POST')
+            except RuntimeError:
+                # Fine if someone else already unfroze it (or a lost reply hides our success); otherwise stay frozen.
+                if self.status()[0]:
+                    raise
             self.froze_it = False
             return 'unfrozen'
 
-        spin('  unfreezing CI', do_unfreeze)
+        try:
+            spin('  unfreezing CI', do_unfreeze)
+        except RuntimeError as e:
+            print(f'    {e}')
+            self.note_left_frozen()
+            return False
+        return True
 
     def note_left_frozen(self):
         if self.froze_it:
@@ -226,14 +290,12 @@ class Cluster:
         return base64.b64decode(self.get_secrets([name])[name]['data'][key]).decode()
 
     def write_secret(self, manifest, verb='apply'):
-        """Create or apply a secret manifest without letting kubectl's error output leak its data."""
+        """Create or apply a secret manifest without printing kubectl's error output, which can include secret data
+        (an apply error can include the stored secret, not just the new one)."""
         try:
             self.kubectl(verb, '-f', '-', input=json.dumps(manifest))
         except RuntimeError as e:
-            message = str(e)
-            for value in manifest.get('data', {}).values():
-                message = message.replace(value, '<redacted>')
-            raise RuntimeError(message) from None
+            raise RuntimeError(output_saved_message(f'kubectl {verb}', str(e))) from None
 
     def backups(self):
         """Return {timestamp: [backup secrets]} for every backup set, newest first."""
@@ -538,7 +600,10 @@ def generate_and_apply(cluster, workdir):
     try:
         spin(f'  signing service certificates in {cluster.namespace}', create_certs)
     except RuntimeError as e:
-        fail(f'create_certs.py failed: {e}\nSome secrets may be new and some old: run with --rollback{cluster.flag()}.')
+        fail(
+            f'{output_saved_message("create_certs.py", str(e))}\n'
+            f'Some secrets may be new and some old: run with --rollback{cluster.flag()}.'
+        )
     return root_cert.read_text()
 
 
@@ -664,6 +729,8 @@ def regenerate(cluster, ci):
     names, found, workloads = discover(cluster, ci)
 
     print(f'Step 1/3: Back up the certificate secrets in namespace {cluster.namespace}')
+    if ROOT_SECRET not in found:
+        print(f'  {cluster.q(ROOT_SECRET)} is missing, so this backup cannot be used with --rollback.')
     confirm(f'  Copy {len(found)} secret(s) in {cluster.namespace} to *-backup-<timestamp>?')
     stamp = backup(cluster, found)
     print()
@@ -685,8 +752,11 @@ def regenerate(cluster, ci):
             workdir = Path(d)
             root_pem = generate_and_apply(cluster, workdir)
             if not check_secrets(cluster, names, root_pem, workdir):
-                print('  Restarting anyway: running pods still use the old certificates in memory, but any')
-                print(f'  pod that restarts from now on gets the broken ones. Consider --rollback{cluster.flag()}.')
+                fail(
+                    'The new secrets do not match the new root, so nothing has been restarted: running pods still'
+                    ' use the old certificates in memory, but any pod that restarts gets the broken ones.\n'
+                    f'Restore the previous certificates now: run with --rollback{cluster.flag()} (backup {stamp}).'
+                )
             restarted = restart(cluster, workloads)
             print()
 
@@ -700,10 +770,12 @@ def regenerate(cluster, ci):
         raise
 
     if restarted and secrets_ok and health_ok:
-        ci.unfreeze()
+        unfrozen = ci.unfreeze()
         print()
         next_refresh = datetime.date.today() + datetime.timedelta(days=REFRESH_EVERY_DAYS)
         print(f'Done: namespace {cluster.namespace} has new certificates.')
+        if not unfrozen:
+            print('  But CI could not be unfrozen (see above).')
         print('  Smoke test: run a small batch and check that it succeeds and its log comes back.')
         print(
             f'  Backups in {cluster.namespace} are labelled {BACKUP_LABEL}={stamp}.'
@@ -739,6 +811,12 @@ def rollback(cluster, ci, stamp):
     if stamp not in complete:
         fail(f'Backup {stamp} is incomplete (its backup failed partway). Available: {", ".join(complete)}')
     backup_secrets = sets[stamp]
+    root_backups = [s for s in backup_secrets if s['metadata']['annotations'][BACKUP_OF_ANNOTATION] == ROOT_SECRET]
+    if not root_backups:
+        fail(
+            f'Backup {stamp} has no {cluster.q(ROOT_SECRET)} (it was missing when backed up), so it cannot be restored.'
+        )
+    root_pem = secret_file(root_backups[0], 'hail-root-cert.pem')
 
     names = managed_secret_names(cluster.namespace)
     workloads = find_workloads(cluster, names)
@@ -778,11 +856,6 @@ def rollback(cluster, ci, stamp):
         print()
 
         print(f'Step 2/2: Verify namespace {cluster.namespace}')
-        root_pem = next(
-            secret_file(s, 'hail-root-cert.pem')
-            for s in backup_secrets
-            if s['metadata']['annotations'][BACKUP_OF_ANNOTATION] == ROOT_SECRET
-        )
         with tempfile.TemporaryDirectory(prefix='hail-certs-') as d:
             secrets_ok = check_secrets(cluster, names, root_pem, Path(d))
         health_ok = check_health(cluster)
@@ -790,9 +863,11 @@ def rollback(cluster, ci, stamp):
         ci.note_left_frozen()
         raise
     if restarted and secrets_ok and health_ok:
-        ci.unfreeze()
+        unfrozen = ci.unfreeze()
         print()
         print(f'Done. The previous certificates are back in namespace {cluster.namespace}.')
+        if not unfrozen:
+            print('  But CI could not be unfrozen (see above).')
     else:
         print()
         print('Finished with problems (see above).')
@@ -848,7 +923,7 @@ def main():
 
     cluster = Cluster(args.namespace)
     # CI only deploys to default; dev namespaces only change when their owner deploys.
-    ci = CiFreeze(enabled=args.namespace == 'default' and not args.no_ci_freeze)
+    ci = CiFreeze(enabled=args.namespace == 'default' and not args.no_ci_freeze, cluster=cluster)
     if args.rollback is not None:
         print(f'Internal TLS certificates: rollback (namespace {cluster.namespace})')
     elif args.cleanup_backups:
