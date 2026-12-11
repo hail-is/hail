@@ -54,8 +54,37 @@ Getting Started
 
     hailctl config set query/backend batch
 
-6. Now you are ready to `try Hail <../install/try.rst>`__! If you want to switch back to
-   Query-on-Spark, run the previous command again with "spark" in place of "batch".
+6. Run a small query using the example below. To switch the default back to Query-on-Spark,
+   rerun the previous command with ``spark`` in place of ``batch``.
+
+Run a first query
+-----------------
+
+After configuring billing and storage above, use a small generated table to
+check that you can submit a query:
+
+.. code-block:: python
+
+    import hail as hl
+
+    hl.init(backend="batch")
+    try:
+        table = hl.utils.range_table(10)
+        print(table.count())  # 10
+    finally:
+        hl.stop()
+
+Passing ``backend="batch"`` explicitly makes this example independent of the
+default backend setting. Run it from a regular Python session. Hail submits
+the query's driver and workers to Batch. In contrast, running the Spark
+backend inside a Batch job starts Spark in that job and does not use Batch
+to schedule the query's partitions.
+
+Once this works, you can read an existing Hail Table from cloud storage,
+for example ``hl.read_table("gs://my-bucket/input.ht").count()`` on Google
+Cloud. Use a bucket path the Batch workers can read. They cannot read from
+your local machine's filesystem. Inspect the query's driver and worker
+jobs and their logs in the Hail Batch web interface.
 
 .. _vep_query_on_batch:
 
