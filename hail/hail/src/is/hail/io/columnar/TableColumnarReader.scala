@@ -131,9 +131,7 @@ class TableColumnarReader private (
     */
   private def readWholeFile(relPath: String, schema: Schema, pt: PStruct, requestedType: TStruct)
     : IR = {
-    // Such a file's UID is the row's position, under a name that is none of its fields'.
-    val uidField = ColumnarSchema.internalFieldName(uidFieldName, pt.fieldNames)
-    val reader = ColumnarPartitionReader(pt, ColumnarSchema.serialize(schema), None, uidField)
+    val reader = ColumnarPartitionReader(pt, ColumnarSchema.serialize(schema), None, uidFieldName)
     ToArray(ReadPartition(
       MakeStruct(FastSeq("path" -> Str(absolute(relPath)))),
       requestedType,

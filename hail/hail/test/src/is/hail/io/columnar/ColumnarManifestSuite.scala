@@ -153,10 +153,10 @@ class ColumnarManifestSuite {
       "distinctly_keyed",
     )
 
-  @Test def testLooksUpTheRowIdFieldByTheManifestsName(implicit ctx: ExecuteContext): Unit =
+  @Test def testRejectsNonDefaultRowIdFieldName(implicit ctx: ExecuteContext): Unit =
     assertRejected(
       edit(fixtureJson("keyed"), "internal_fields", "row_id")(Some(JString("rid"))),
-      "row ID field 'rid'",
+      "'internal_fields.row_id' must be '__row_id', got 'rid'",
     )
 
   @Test def testRejectsAReferenceGenomeWithABuiltinsName(implicit ctx: ExecuteContext): Unit = {
