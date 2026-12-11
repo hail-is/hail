@@ -3703,8 +3703,11 @@ class IRSuite {
             "bar" -> PCanonicalString(),
           ),
           ColumnarSchema.serialize(ColumnarSchema.fileSchema(
-            PCanonicalStruct("foo" -> PInt32(), "bar" -> PCanonicalString()),
-            Some("__row_id"),
+            PCanonicalStruct(
+              "__row_id" -> PInt64(true),
+              "foo" -> PInt32(),
+              "bar" -> PCanonicalString(),
+            )
           )),
           Some("__row_id"),
           "rowUID",

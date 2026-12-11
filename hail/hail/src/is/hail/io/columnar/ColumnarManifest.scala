@@ -138,6 +138,8 @@ object ColumnarManifest {
 
     val internal = fields(root("internal_fields"), "internal_fields", "row_id")
     val rowIdField = string(internal("row_id"), "internal_fields.row_id")
+    if (rowIdField != RowIdField)
+      reject(s"'internal_fields.row_id' must be '$RowIdField', got '$rowIdField'")
 
     val rowFields = rowsSchema.getFields.asScala
     rowFields.headOption.filter(_.getName == rowIdField) match {

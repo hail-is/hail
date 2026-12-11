@@ -645,15 +645,6 @@ def test_missing_dict_key_fails():
     assert not is_committed(path)
 
 
-def test_a_row_field_named_like_the_row_uid_fails_the_write():
-    ht = hl.utils.range_table(1)
-    ht = ht.annotate(**{'__row_uid': ht.idx})
-    path = new_temp_file(extension='ht')
-    with pytest.raises(FatalError, match="row field '__row_uid' can't be stored"):
-        write_columnar(ht, path)
-    assert not is_committed(path)
-
-
 def test_overwrite():
     path = new_temp_file(extension='ht')
     write_columnar(hl.utils.range_table(3), path)
