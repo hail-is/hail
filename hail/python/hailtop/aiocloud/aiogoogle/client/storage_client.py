@@ -180,7 +180,7 @@ class ResumableInsertObjectStream(WritableStream):
                 headers={'Content-Length': '0', 'Content-Range': f'bytes */{total_size_str}'},
                 raise_for_status=False,
             ) as resp:
-                if resp.status >= 200 and resp.status < 300:
+                if 200 <= resp.status < 300:
                     assert self._closed
                     assert total_size is not None
                     self._write_buffer.advance_offset(total_size)
@@ -242,7 +242,7 @@ class ResumableInsertObjectStream(WritableStream):
             await it.stop()
 
             resp = await put_task
-            if resp.status >= 200 and resp.status < 300:
+            if 200 <= resp.status < 300:
                 assert self._closed
                 assert total_size is not None
                 self._write_buffer.advance_offset(total_size)
