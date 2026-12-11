@@ -145,7 +145,7 @@ const BAD_JOBS_FILTER: JobListFilter = { and: [{ field: 'state', op: 'in', value
 async function fetchFirstBadJobs(api: HailApi, batchId: number): Promise<JobListEntry[]> {
   const found: JobListEntry[] = [];
   let start: JobListPageLink | null = null;
-  for (;;) {
+  do {
     const resp = await api.getJobList(batchId, {
       jobGroupIds: [0],
       recursive: true,
@@ -156,8 +156,8 @@ async function fetchFirstBadJobs(api: HailApi, batchId: number): Promise<JobList
     });
     found.push(...resp.jobs);
     start = resp.pagination.next_page;
-    if (found.length > FAILED_JOBS_DISPLAY_LIMIT || start == null) return found;
-  }
+  } while (found.length <= FAILED_JOBS_DISPLAY_LIMIT && start != null);
+  return found;
 }
 
 function storageUriToUrl(uri: string): string {

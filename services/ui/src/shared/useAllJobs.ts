@@ -39,17 +39,17 @@ export async function fetchBlock(
   const end = blockEnd(start);
   const jobs: JobListEntry[] = [];
   let stableBelow: number | null = null;
-  let from = start;
-  for (;;) {
+  let from: number | null = start;
+  do {
     const resp = await api.getJobList(batchId, {
       ...params, scanStartJobId: from, scanDirection: 'forward', limit: BLOCK_SIZE, maxScanSize: end - from + 1,
     }, signal);
     jobs.push(...resp.jobs);
     stableBelow ??= resp.pagination.scan_range.stable_below_job_id;
     const next = resp.pagination.next_page;
-    if (next == null || next.scan_start_job_id > end) return { jobs, stableBelow };
-    from = next.scan_start_job_id;
-  }
+    from = next != null && next.scan_start_job_id <= end ? next.scan_start_job_id : null;
+  } while (from != null);
+  return { jobs, stableBelow };
 }
 
 // A block stops polling once nothing in it can change: no update could still add jobs to it when
