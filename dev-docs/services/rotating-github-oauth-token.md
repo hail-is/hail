@@ -40,8 +40,7 @@ existing one, with the settings below.
 
 Key settings:
 - **Name**: a label for your reference only (CI only sees the token value). Names must be unique,
-  so include the year, eg `hail-ci-0-1-github-oauth-token-2027`. This is unrelated to the
-  `hail-ci-0-1-github-oauth-token` Kubernetes secret, whose name stays the same.
+  so include the year, eg `hail-ci-0-1-github-oauth-token-2027`.
 - **Resource owner**: the Github organization holding the repository being managed by CI (ie "hail")
 - **Expiration**: set an appropriate expiration, eg 1 year (note the date so you know when to rotate next)
 - **Repository access and permissions**: 
@@ -54,6 +53,9 @@ Key settings:
 - **Organization permissions**:
   - Members: read only (lets CI see which team a review was requested from; without it GitHub
     hides team reviewers from CI)
+
+The new token needs approval before it works: ask an organization owner to approve the token
+request (**Organization settings > Personal access tokens > Pending requests**).
 
 
 ## 2. Update the Sops-Encrypted Config
