@@ -5,7 +5,7 @@ Hail uses Let's Encrypt certificates for the gateway pod.
 
 ## Context: Description of the Let's Encrypt Job
 
-All Hail services under the hail.is domain share a single SSL certificate with multiple Subject Alternative Names (SANs). 
+All Hail services under the hail.is domain share a single SSL certificate with multiple Subject Alternative Names (SANs).
 Certificates are obtained from Let's Encrypt. Every ninety (90) days, the following process is triggered when you execute make -C letsencrypt as described in the next section:
 
 - A Docker container based on certbot/certbot is built and deployed as a Kubernetes pod [ref](https://github.com/hail-is/hail/blob/main/letsencrypt/Dockerfile)
@@ -35,10 +35,10 @@ Certificates must be updated once per cluster.
 
 ### Setting the `kubectl` Context
 
-Why? 
+Why?
 
-1. We will be using the letsencrypt image to create a job instance in kubernetes.  
-2. We will be restarting the gateway pods.
+1. We will be using the letsencrypt image to create a job instance in kubernetes.
+2. The job updates the `letsencrypt-config` secret, which the gateway pods read.
 
 See [Setting the `kubectl` Context](setting_the_kubectl_context.md).
 
@@ -70,19 +70,46 @@ Update the `letsencrypt-config` secret:
 NAMESPACE=default make -C letsencrypt run
 ```
 
-Check the new certificate in the secret before restarting the gateway. Expect a different serial from
-the one you noted, a `Not After` about 90 days out, and `NIST CURVE: P-384`:
+Check the new certificate in the secret. Expect a different serial from the one you noted, a `Not After`
+about 90 days out, and `NIST CURVE: P-384`:
 
 ```
 kubectl -n default get secret letsencrypt-config -o jsonpath='{.data.fullchain\.pem}' \
   | base64 -d | openssl x509 -noout -serial -dates -text | grep -E 'serial|Not (Before|After)|NIST CURVE'
 ```
 
-Restart your gateway pods without downtime. When the restart they load the new certificate:
+The gateway reloads the certificate without a restart, but only in pods that started with the SDS listener in
+`gateway/envoy.yaml`. A pod that started before `make -C gateway deploy` rolled it out reads the certificate once at
+startup and never again, even after the `gateway-envoy-config` ConfigMap has the SDS listener. A connection through
+the load balancer reaches only one pod, so check each pod directly. This forwards local ports to each pod in turn
+and prints the serial it serves, and whether it loads the certificate over SDS:
+
+```sh
+DOMAIN=$(kubectl get secret -n default global-config --template='{{.data.domain}}' | base64 -d)
+for pod in $(kubectl -n default get pods -l app=gateway -o name); do
+  kubectl -n default port-forward "$pod" 18443:8443 18001:8001 >/dev/null &
+  sleep 2
+  serial=$(openssl s_client -connect localhost:18443 -servername "$DOMAIN" </dev/null 2>/dev/null \
+    | openssl x509 -noout -serial)
+  if curl -s 'localhost:18001/stats?filter=^sds\.letsencrypt\.update_success$' | grep -q .; then sds=yes; else sds=no; fi
+  echo "$pod $serial sds=$sds"
+  kill $!
+done
+```
+
+If any pod prints `sds=no`, restart the gateway. The new pods load the SDS listener and the new certificate:
 
 ```
-kubectl rollout restart deployment gateway-deployment
+kubectl -n default rollout restart deployment gateway-deployment
 ```
+
+Otherwise, the kubelet updates the mounted secret within a minute or two, and each pod's Envoy then reloads the
+certificate on its own. Run the loop again until every pod serves the new serial.
+
+The rotation is done when every pod serves the new serial. A pod that still serves the old serial after a few
+minutes could not load the new certificate and key, and keeps serving the old ones until they expire. Its log
+(`kubectl -n default logs <pod>`) says `Failed to reload certificates`, and the
+`sds.letsencrypt.key_rotation_failed` counter on its admin port (8001) goes up.
 
 ## Revoking Certificates
 
