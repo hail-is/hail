@@ -52,6 +52,35 @@ object PruneDeadFields extends Logging {
 
   }
 
+  private class TableStates(typ: TableType) {
+    val global: TypeState = TypeState(typ.globalType)
+    val row: TypeState = TypeState(typ.rowType)
+
+    def dep: TableType =
+      TableType(
+        key = FastSeq(),
+        rowType = row.newStructType,
+        globalType = global.newStructType,
+      )
+  }
+
+  private class MatrixStates(typ: MatrixType) {
+    val global: TypeState = TypeState(typ.globalType)
+    val col: TypeState = TypeState(typ.colType)
+    val row: TypeState = TypeState(typ.rowType)
+    val entry: TypeState = TypeState(typ.entryType)
+
+    def dep: MatrixType =
+      MatrixType(
+        rowKey = FastSeq(),
+        colKey = FastSeq(),
+        globalType = global.newStructType,
+        colType = col.newStructType,
+        rowType = row.newStructType,
+        entryType = entry.newStructType,
+      )
+  }
+
   def subsetType(t: Type, path: Array[String], index: Int = 0): Type = {
     if (index == path.length)
       PruneDeadFields.minimal(t)
@@ -131,12 +160,7 @@ object PruneDeadFields extends Logging {
             rebuild(ctx, bmir, ms.rebuildState)
           case vir: IR =>
             memoizeValueIR(ctx, vir, vir.typ, ms)
-            rebuildIR(
-              ctx,
-              vir,
-              BindingEnv(Env.empty, Some(Env.empty), Some(Env.empty)),
-              ms.rebuildState,
-            )
+            rebuildIR(ctx, vir, BindingEnv.noBindings, ms.rebuildState)
         }
       } catch {
         case e: Throwable =>
@@ -316,22 +340,6 @@ object PruneDeadFields extends Logging {
   private def unifySeq[T <: BaseType](base: T, children: IndexedSeq[T]): T =
     unifyBaseTypeSeq(base, children).asInstanceOf[T]
 
-  def relationalTypeToEnv(bt: BaseType): BindingEnv[Type] = {
-    val e = bt match {
-      case tt: TableType =>
-        Env.empty[Type]
-          .bind(TableIR.rowName, tt.rowType)
-          .bind(TableIR.globalName, tt.globalType)
-      case mt: MatrixType =>
-        Env.empty[Type]
-          .bind(MatrixIR.globalName, mt.globalType)
-          .bind(MatrixIR.colName, mt.colType)
-          .bind(MatrixIR.rowName, mt.rowType)
-          .bind(MatrixIR.entryName, mt.entryType)
-    }
-    BindingEnv(e, Some(e), Some(e))
-  }
-
   def memoizeTableIR(
     ctx: ExecuteContext,
     tir: TableIR,
@@ -342,10 +350,10 @@ object PruneDeadFields extends Logging {
     tir match {
       case _: TableRead =>
       case _: TableLiteral =>
-      case tir: TableParallelize =>
+      case TableParallelize(rowsAndGlobal, _) =>
         val typ =
           TStruct("rows" -> TArray(requestedType.rowType), "global" -> requestedType.globalType)
-        createTypeStatesAndMemoize(ctx, tir, 0, typ, memo): Unit
+        memoizeValueIR(ctx, rowsAndGlobal, typ, memo, BindingEnv.empty)
       case _: TableRange =>
       case TableRepartition(child, _, _) => memoizeTableIR(ctx, child, requestedType, memo)
       case TableHead(child, _) => memoizeTableIR(
@@ -377,17 +385,23 @@ object PruneDeadFields extends Logging {
           memo,
         )
 
-      case tir: TableGen =>
-        val states =
-          createTypeStatesAndMemoize(ctx, tir, 2, TStream(requestedType.rowType), memo)
-        val (contextState, globalState) = (states(tir.cname), states(tir.gname))
+      case TableGen(contexts, globals, cname, gname, body, _, _) =>
+        val contextState = TypeState(elementType(contexts.typ))
+        val globalState = TypeState(globals.typ)
+        memoizeValueIR(
+          ctx,
+          body,
+          TStream(requestedType.rowType),
+          memo,
+          Binds.tableGen(BindingEnv.empty[TypeState], cname, gname, contextState, globalState),
+        )
         // Contexts are only used in the body so we only need to keep the fields used therein
         val contextsElemType = contextState.newType
         // Globals are exported and used in body, so keep the union of the used fields
         val globalsType = globalState.union(requestedType.globalType).newType
 
-        createTypeStatesAndMemoize(ctx, tir, 0, TStream(contextsElemType), memo): Unit
-        createTypeStatesAndMemoize(ctx, tir, 1, globalsType, memo): Unit
+        memoizeValueIR(ctx, contexts, TStream(contextsElemType), memo, BindingEnv.empty)
+        memoizeValueIR(ctx, globals, globalsType, memo, BindingEnv.empty)
 
       case TableJoin(left, right, _, joinKey) =>
         val lk =
@@ -526,7 +540,15 @@ object PruneDeadFields extends Logging {
         )
         memoizeTableIR(ctx, child, dep, memo)
       case TableFilter(child, pred) =>
-        val irDep = memoizeAndGetDep(ctx, tir, 1, pred.typ, memo)
+        val states = new TableStates(child.typ)
+        memoizeValueIR(
+          ctx,
+          pred,
+          pred.typ,
+          memo,
+          Binds.tableFilter(BindingEnv.empty[TypeState], states.global, states.row),
+        )
+        val irDep = states.dep
         memoizeTableIR(ctx, child, unify(child.typ, requestedType, irDep), memo)
       case TableKeyBy(child, _, isSorted, _) =>
         val reqKey = requestedType.key
@@ -591,8 +613,21 @@ object PruneDeadFields extends Logging {
           child.typ.keyType.truncate(math.max(requestedType.key.length, requestedKey))
         val reqRowsType =
           unify(body.typ, TStream(requestedType.rowType), TStream(requestedKeyStruct))
-        val states = createTypeStatesAndMemoize(ctx, tir, 1, reqRowsType, memo)
-        val (globalState, partitionState) = (states(globalName), states(partitionStreamName))
+        val globalState = TypeState(child.typ.globalType)
+        val partitionState = TypeState(TStream(child.typ.rowType))
+        memoizeValueIR(
+          ctx,
+          body,
+          reqRowsType,
+          memo,
+          Binds.tableMapPartitions(
+            BindingEnv.empty[TypeState],
+            globalName,
+            partitionStreamName,
+            globalState,
+            partitionState,
+          ),
+        )
         val newGlobalType = globalState.union(requestedType.globalType).newStructType
         val newRowType = elementType(partitionState.union(TStream(requestedKeyStruct)).newType)
         val dep = TableType(
@@ -612,7 +647,15 @@ object PruneDeadFields extends Logging {
         } else {
           (requestedType.key, requestedType.rowType)
         }
-        val rowDep = memoizeAndGetDep(ctx, tir, 1, reqRowType, memo)
+        val states = new TableStates(child.typ)
+        memoizeValueIR(
+          ctx,
+          newRow,
+          reqRowType,
+          memo,
+          Binds.tableMapRows(BindingEnv.empty[TypeState], states.global, states.row),
+        )
+        val rowDep = states.dep
         val dep = TableType(
           key = reqKey,
           rowType = unify(child.typ.rowType, selectKey(child.typ.rowType, reqKey), rowDep.rowType),
@@ -623,7 +666,14 @@ object PruneDeadFields extends Logging {
         // newGlobals may aggregate over the rows, so the child keeps the row fields it reads,
         // and its key, which fixes the row order an aggregation like Collect sees
         val reqKey = if (ContainsAgg(newGlobals)) child.typ.key else requestedType.key
-        val states = createTypeStatesAndMemoize(ctx, tir, 1, requestedType.globalType, memo)
+        val states = new TableStates(child.typ)
+        memoizeValueIR(
+          ctx,
+          newGlobals,
+          requestedType.globalType,
+          memo,
+          Binds.tableMapGlobals(BindingEnv.empty[TypeState], states.global, states.row),
+        )
         memoizeTableIR(
           ctx,
           child,
@@ -633,16 +683,24 @@ object PruneDeadFields extends Logging {
               child.typ.rowType,
               requestedType.rowType,
               selectKey(child.typ.rowType, reqKey),
-              states(TableIR.rowName).newStructType,
+              states.row.newStructType,
             ),
-            globalType = states(TableIR.globalName).newStructType,
+            globalType = states.global.newStructType,
           ),
           memo,
         )
       case TableAggregateByKey(child, expr) =>
         val exprRequestedType =
           requestedType.rowType.filter(f => expr.typ.asInstanceOf[TStruct].hasField(f.name))._1
-        val aggDep = memoizeAndGetDep(ctx, tir, 1, exprRequestedType, memo)
+        val states = new TableStates(child.typ)
+        memoizeValueIR(
+          ctx,
+          expr,
+          exprRequestedType,
+          memo,
+          Binds.tableAggregateByKey(BindingEnv.empty[TypeState], states.global, states.row),
+        )
+        val aggDep = states.dep
         memoizeTableIR(
           ctx,
           child,
@@ -654,21 +712,33 @@ object PruneDeadFields extends Logging {
           ),
           memo,
         )
-      case TableKeyByAndAggregate(child, _, newKey, _, _) =>
-        val keyDep = memoizeAndGetDep(ctx, tir, 2, newKey.typ, memo)
-        val exprDep = memoizeAndGetDep(ctx, tir, 1, requestedType.valueType, memo)
+      case TableKeyByAndAggregate(child, expr, newKey, _, _) =>
+        val states = new TableStates(child.typ)
+        memoizeValueIR(
+          ctx,
+          newKey,
+          newKey.typ,
+          memo,
+          Binds.tableKeyByAndAggregateNewKey(
+            BindingEnv.empty[TypeState],
+            states.global,
+            states.row,
+          ),
+        )
+        memoizeValueIR(
+          ctx,
+          expr,
+          requestedType.valueType,
+          memo,
+          Binds.tableKeyByAndAggregateExpr(BindingEnv.empty[TypeState], states.global, states.row),
+        )
         memoizeTableIR(
           ctx,
           child,
           TableType(
             key = FastSeq(), // note: this can deoptimize if prune runs before Simplify
-            rowType = unify(child.typ.rowType, keyDep.rowType, exprDep.rowType),
-            globalType = unify(
-              child.typ.globalType,
-              keyDep.globalType,
-              exprDep.globalType,
-              requestedType.globalType,
-            ),
+            rowType = states.row.newStructType,
+            globalType = states.global.union(requestedType.globalType).newStructType,
           ),
           memo,
         )
@@ -785,13 +855,44 @@ object PruneDeadFields extends Logging {
     memo.requestedType.bind(mir, requestedType)
     mir match {
       case MatrixFilterCols(child, pred) =>
-        val irDep = memoizeValueIRColBindings(ctx, mir, 1, pred.typ, memo)
+        val states = new MatrixStates(child.typ)
+        memoizeValueIR(
+          ctx,
+          pred,
+          pred.typ,
+          memo,
+          Binds.matrixFilterCols(BindingEnv.empty[TypeState], states.global, states.col),
+        )
+        val irDep = states.dep
         memoizeMatrixIR(ctx, child, unify(child.typ, requestedType, irDep), memo)
       case MatrixFilterRows(child, pred) =>
-        val irDep = memoizeValueIRRowBindings(ctx, mir, 1, pred.typ, memo)
+        val states = new MatrixStates(child.typ)
+        memoizeValueIR(
+          ctx,
+          pred,
+          pred.typ,
+          memo,
+          Binds.matrixFilterRows(BindingEnv.empty[TypeState], states.global, states.row),
+        )
+        val irDep = states.dep
         memoizeMatrixIR(ctx, child, unify(child.typ, requestedType, irDep), memo)
       case MatrixFilterEntries(child, pred) =>
-        val irDep = memoizeValueIREntryBindings(ctx, mir, 1, pred.typ, memo)
+        val states = new MatrixStates(child.typ)
+        memoizeValueIR(
+          ctx,
+          pred,
+          pred.typ,
+          memo,
+          Binds.matrixFilterEntries(
+            BindingEnv.empty[TypeState],
+            states.global,
+            states.col,
+            states.row,
+            states.entry,
+          ),
+        )
+        val irDep = states.dep
+        assertNoEntriesInRow(ctx, mir, irDep)
         memoizeMatrixIR(ctx, child, unify(child.typ, requestedType, irDep), memo)
       case MatrixUnionCols(left, right, _) =>
         val leftRequestedType = requestedType.copy(
@@ -813,8 +914,23 @@ object PruneDeadFields extends Logging {
         )
         memoizeMatrixIR(ctx, left, leftRequestedType, memo)
         memoizeMatrixIR(ctx, right, rightRequestedType, memo)
-      case MatrixMapEntries(child, _) =>
-        val irDep = memoizeValueIREntryBindings(ctx, mir, 1, requestedType.entryType, memo)
+      case MatrixMapEntries(child, newEntries) =>
+        val states = new MatrixStates(child.typ)
+        memoizeValueIR(
+          ctx,
+          newEntries,
+          requestedType.entryType,
+          memo,
+          Binds.matrixMapEntries(
+            BindingEnv.empty[TypeState],
+            states.global,
+            states.col,
+            states.row,
+            states.entry,
+          ),
+        )
+        val irDep = states.dep
+        assertNoEntriesInRow(ctx, mir, irDep)
         val depMod = requestedType.copy(entryType = TStruct.empty)
         memoizeMatrixIR(ctx, child, unify(child.typ, depMod, irDep), memo)
       case MatrixKeyRowsBy(child, _, isSorted) =>
@@ -852,12 +968,46 @@ object PruneDeadFields extends Logging {
         else
           (requestedType.rowKey, requestedType.rowType)
 
-        val irDep = memoizeValueIREntryBindings(ctx, mir, 1, reqRowType, memo)
+        val states = new MatrixStates(child.typ)
+        val nColsState = TypeState(TInt32)
+        memoizeValueIR(
+          ctx,
+          newRow,
+          reqRowType,
+          memo,
+          Binds.matrixMapRows(
+            BindingEnv.empty[TypeState],
+            states.global,
+            states.col,
+            states.row,
+            states.entry,
+            nColsState,
+          ),
+        )
+        val irDep = states.dep
+        assertNoEntriesInRow(ctx, mir, irDep)
         val depMod =
           requestedType.copy(rowType = selectKey(child.typ.rowType, reqKey), rowKey = reqKey)
         memoizeMatrixIR(ctx, child, unify(child.typ, depMod, irDep), memo)
-      case MatrixMapCols(child, _, newKey) =>
-        val irDep = memoizeValueIREntryBindings(ctx, mir, 1, requestedType.colType, memo)
+      case MatrixMapCols(child, newCol, newKey) =>
+        val states = new MatrixStates(child.typ)
+        val nRowsState = TypeState(TInt64)
+        memoizeValueIR(
+          ctx,
+          newCol,
+          requestedType.colType,
+          memo,
+          Binds.matrixMapCols(
+            BindingEnv.empty[TypeState],
+            states.global,
+            states.col,
+            states.row,
+            states.entry,
+            nRowsState,
+          ),
+        )
+        val irDep = states.dep
+        assertNoEntriesInRow(ctx, mir, irDep)
         val reqKey = newKey match {
           case Some(_) => FastSeq()
           case None => requestedType.colKey
@@ -865,11 +1015,15 @@ object PruneDeadFields extends Logging {
         val depMod =
           requestedType.copy(colType = selectKey(child.typ.colType, reqKey), colKey = reqKey)
         memoizeMatrixIR(ctx, child, unify(child.typ, depMod, irDep), memo)
-      case MatrixMapGlobals(child, _) =>
-        val globalState =
-          createTypeStatesAndMemoize(ctx, mir, 1, requestedType.globalType, memo)(
-            MatrixIR.globalName
-          )
+      case MatrixMapGlobals(child, newGlobals) =>
+        val globalState = TypeState(child.typ.globalType)
+        memoizeValueIR(
+          ctx,
+          newGlobals,
+          requestedType.globalType,
+          memo,
+          Binds.matrixMapGlobals(BindingEnv.empty[TypeState], globalState),
+        )
         memoizeMatrixIR(
           ctx,
           child,
@@ -901,54 +1055,74 @@ object PruneDeadFields extends Logging {
           )),
         )
         memoizeMatrixIR(ctx, child, explodedDep, memo)
-      case MatrixAggregateRowsByKey(child, _, _) =>
-        val entryStates = createTypeStatesAndMemoize(ctx, mir, 1, requestedType.entryType, memo)
-        val entryGlobalState = entryStates(MatrixIR.globalName)
-        val entryColState = entryStates(MatrixIR.colName)
-        val entryRowState = entryStates(MatrixIR.rowName)
-        val entryEntryState = entryStates(MatrixIR.entryName)
-        val rowStates =
-          createTypeStatesAndMemoize(ctx, mir, 2, requestedType.rowValueStruct, memo)
-        val rowGlobalState = rowStates(MatrixIR.globalName)
-        val rowRowState = rowStates(MatrixIR.rowName)
+      case MatrixAggregateRowsByKey(child, entryExpr, rowExpr) =>
+        val states = new MatrixStates(child.typ)
+        memoizeValueIR(
+          ctx,
+          entryExpr,
+          requestedType.entryType,
+          memo,
+          Binds.matrixAggregateRowsByKeyEntryExpr(
+            BindingEnv.empty[TypeState],
+            states.global,
+            states.col,
+            states.row,
+            states.entry,
+          ),
+        )
+        memoizeValueIR(
+          ctx,
+          rowExpr,
+          requestedType.rowValueStruct,
+          memo,
+          Binds.matrixAggregateRowsByKeyRowExpr(
+            BindingEnv.empty[TypeState],
+            states.global,
+            states.row,
+          ),
+        )
         val childDep = MatrixType(
           rowKey = child.typ.rowKey,
           colKey = requestedType.colKey,
-          entryType = entryEntryState.newStructType,
-          rowType = rowRowState
-            .union(entryRowState.newType)
-            .requireFields(child.typ.rowKey)
-            .newStructType,
-          colType = entryColState.union(requestedType.colType).newStructType,
-          globalType = rowGlobalState
-            .union(entryGlobalState.newType)
-            .union(requestedType.globalType)
-            .newStructType,
+          entryType = states.entry.newStructType,
+          rowType = states.row.requireFields(child.typ.rowKey).newStructType,
+          colType = states.col.union(requestedType.colType).newStructType,
+          globalType = states.global.union(requestedType.globalType).newStructType,
         )
         memoizeMatrixIR(ctx, child, childDep, memo)
-      case MatrixAggregateColsByKey(child, _, _) =>
-        val entryStates = createTypeStatesAndMemoize(ctx, mir, 1, requestedType.entryType, memo)
-        val entryGlobalState = entryStates(MatrixIR.globalName)
-        val entryColState = entryStates(MatrixIR.colName)
-        val entryRowState = entryStates(MatrixIR.rowName)
-        val entryEntryState = entryStates(MatrixIR.entryName)
-        val colStates =
-          createTypeStatesAndMemoize(ctx, mir, 2, requestedType.colValueStruct, memo)
-        val colGlobalState = colStates(MatrixIR.globalName)
-        val colColState = colStates(MatrixIR.colName)
+      case MatrixAggregateColsByKey(child, entryExpr, colExpr) =>
+        val states = new MatrixStates(child.typ)
+        memoizeValueIR(
+          ctx,
+          entryExpr,
+          requestedType.entryType,
+          memo,
+          Binds.matrixAggregateColsByKeyEntryExpr(
+            BindingEnv.empty[TypeState],
+            states.global,
+            states.col,
+            states.row,
+            states.entry,
+          ),
+        )
+        memoizeValueIR(
+          ctx,
+          colExpr,
+          requestedType.colValueStruct,
+          memo,
+          Binds.matrixAggregateColsByKeyColExpr(
+            BindingEnv.empty[TypeState],
+            states.global,
+            states.col,
+          ),
+        )
         val childDep: MatrixType = MatrixType(
           rowKey = requestedType.rowKey,
           colKey = child.typ.colKey,
-          colType = entryColState
-            .union(colColState.newType)
-            .requireFields(child.typ.colKey)
-            .newStructType,
-          globalType = entryGlobalState
-            .union(colGlobalState.newType)
-            .union(requestedType.globalType)
-            .newStructType,
-          rowType = entryRowState.union(requestedType.rowType).newStructType,
-          entryType = entryEntryState.newStructType,
+          colType = states.col.requireFields(child.typ.colKey).newStructType,
+          globalType = states.global.union(requestedType.globalType).newStructType,
+          rowType = states.row.union(requestedType.rowType).newStructType,
+          entryType = states.entry.newStructType,
         )
         memoizeMatrixIR(ctx, child, childDep, memo)
       case MatrixAnnotateRowsTable(child, table, root, product) =>
@@ -1157,126 +1331,11 @@ object PruneDeadFields extends Logging {
     }
   }
 
-  private def memoizeAndGetDep(
-    ctx: ExecuteContext,
-    ir: TableIR,
-    childIdx: Int,
-    requestedType: Type,
-    memo: ComputeMutableState,
-  ): TableType = {
-    val states = createTypeStatesAndMemoize(ctx, ir, childIdx, requestedType, memo)
-    val rowType = states(TableIR.rowName).newStructType
-    val globalType = states(TableIR.globalName).newStructType
-    TableType(
-      key = FastSeq(),
-      rowType = rowType,
-      globalType = globalType,
-    )
-  }
-
-  private def memoizeValueIREntryBindings(
-    ctx: ExecuteContext,
-    ir: MatrixIR,
-    childIdx: Int,
-    requestedType: Type,
-    memo: ComputeMutableState,
-  ): MatrixType = {
-    val bindings = createTypeStatesAndMemoize(ctx, ir, childIdx, requestedType, memo)
-
-    val globalType = bindings(MatrixIR.globalName).newStructType
-    val colType = bindings(MatrixIR.colName).newStructType
-    val rowType = bindings(MatrixIR.rowName).newStructType
-    val entryType = bindings(MatrixIR.entryName).newStructType
-
-    if (rowType.hasField(MatrixType.entriesIdentifier))
+  private def assertNoEntriesInRow(ctx: ExecuteContext, ir: MatrixIR, dep: MatrixType): Unit =
+    if (dep.rowType.hasField(MatrixType.entriesIdentifier))
       throw new RuntimeException(
         s"prune: found dependence on entry array in row binding:\n${Pretty(ctx, ir)}"
       )
-
-    MatrixType(
-      rowKey = FastSeq(),
-      colKey = FastSeq(),
-      globalType = globalType,
-      colType = colType,
-      rowType = rowType,
-      entryType = entryType,
-    )
-  }
-
-  private def memoizeValueIRRowBindings(
-    ctx: ExecuteContext,
-    ir: MatrixIR,
-    childIdx: Int,
-    requestedType: Type,
-    memo: ComputeMutableState,
-  ): MatrixType = {
-    val bindings = createTypeStatesAndMemoize(ctx, ir, childIdx, requestedType, memo)
-    val globalType = bindings(MatrixIR.globalName).newStructType
-    val rowType = bindings(MatrixIR.rowName).newStructType
-    MatrixType(
-      rowKey = FastSeq(),
-      colKey = FastSeq(),
-      globalType = globalType,
-      colType = TStruct.empty,
-      rowType = rowType,
-      entryType = TStruct.empty,
-    )
-  }
-
-  private def memoizeValueIRColBindings(
-    ctx: ExecuteContext,
-    ir: MatrixIR,
-    childIdx: Int,
-    requestedType: Type,
-    memo: ComputeMutableState,
-  ): MatrixType = {
-    val bindings = createTypeStatesAndMemoize(ctx, ir, childIdx, requestedType, memo)
-    val globalType = bindings(MatrixIR.globalName).newStructType
-    val colType = bindings(MatrixIR.colName).newStructType
-    MatrixType(
-      rowKey = FastSeq(),
-      colKey = FastSeq(),
-      globalType = globalType,
-      colType = colType,
-      rowType = TStruct.empty,
-      entryType = TStruct.empty,
-    )
-  }
-
-  private def createTypeStatesAndMemoize(
-    ctx: ExecuteContext,
-    ir: BaseIR,
-    childIdx: Int,
-    requestedType: Type,
-    memo: ComputeMutableState,
-  ): collection.Map[Name, TypeState] =
-    createTypeStatesAndMemoize(
-      ctx,
-      ir,
-      childIdx,
-      requestedType,
-      memo,
-      BindingEnv.noBindings,
-    )
-
-  private def createTypeStatesAndMemoize(
-    ctx: ExecuteContext,
-    ir: BaseIR,
-    childIdx: Int,
-    requestedType: Type,
-    memo: ComputeMutableState,
-    env: BindingEnv[TypeState],
-  ): collection.Map[Name, TypeState] = {
-    val states = mutable.Map.empty[Name, TypeState]
-    memoizeValueIR(
-      ctx,
-      ir.getChild(childIdx).asInstanceOf[IR],
-      requestedType,
-      memo,
-      ChildEnv.get(env, ir, childIdx)((n, t) => states.getOrElseUpdate(n, TypeState(t))),
-    )
-    states
-  }
 
   /** This function does *not* necessarily bind each child node in `memo`. Known dead code is not
     * memoized. For instance:
@@ -1297,43 +1356,54 @@ object PruneDeadFields extends Logging {
     def recurMax(ir: IR, childIdx: Int): Unit =
       recur(ir, childIdx, ir.getChild(childIdx).asInstanceOf[IR].typ)
 
-    def recurMaxWithBindings(ir: IR, childIdx: Int): collection.Map[Name, TypeState] =
-      recurWithBindings(ir, childIdx, ir.getChild(childIdx).asInstanceOf[IR].typ)
-
     def recurMin(ir: IR, childIdx: Int): Unit =
       recur(ir, childIdx, minimal(ir.getChild(childIdx).asInstanceOf[IR].typ))
 
-    def recurWithBindings(ir: IR, childIdx: Int, requestedType: Type)
-      : collection.Map[Name, TypeState] =
-      createTypeStatesAndMemoize(ctx, ir, childIdx, requestedType, memo, env)
+    def recurWithEnv(child: IR, requestedType: Type, childEnv: BindingEnv[TypeState]): Unit =
+      memoizeValueIR(ctx, child, requestedType, memo, childEnv)
 
-    def recur(ir: IR, childIdx: Int, requestedType: Type): Unit = {
-      val states = mutable.Map.empty[Name, TypeState]
+    def recur(ir: IR, childIdx: Int, requestedType: Type): Unit =
       memoizeValueIR(
         ctx,
         ir.getChild(childIdx).asInstanceOf[IR],
         requestedType,
         memo,
-        ChildEnv.get(env, ir, childIdx)((n, t) => states.getOrElseUpdate(n, TypeState(t))),
+        ChildEnv.get(env, ir, childIdx)((_, t) => TypeState(t)),
       )
+
+    def recurStreamFilter(binds: TypeState => BindingEnv[TypeState]): Unit = {
+      val eltState = TypeState(elementType(ir.getChild(0).asInstanceOf[IR].typ))
+      val pred = ir.getChild(1).asInstanceOf[IR]
+      recurWithEnv(pred, pred.typ, binds(eltState))
+      recur(ir, 0, TStream(eltState.union(TIterable.elementType(requestedType)).newType))
     }
 
-    def recurMaxWithTypeStates(ir: IR, childIdx: Int, bindingsMap: mutable.Map[Name, TypeState])
-      : Unit =
-      recurWithTypeStates(ir, childIdx, ir.getChild(childIdx).asInstanceOf[IR].typ, bindingsMap)
+    def recurMap(bodyType: Type)(binds: TypeState => BindingEnv[TypeState]): Unit = {
+      val eltState = TypeState(elementType(ir.getChild(0).asInstanceOf[IR].typ))
+      recurWithEnv(ir.getChild(1).asInstanceOf[IR], bodyType, binds(eltState))
+      recur(ir, 0, TStream(eltState.newType))
+    }
 
-    def recurWithTypeStates(
-      ir: IR,
-      childIdx: Int,
-      requestedType: Type,
-      bindingsMap: mutable.Map[Name, TypeState],
-    ): Unit = {
-      val childEnv = ChildEnv.get(env, ir, childIdx) { (name, typ) =>
-        val state = bindingsMap.getOrElseUpdate(name, TypeState(typ))
-        assert(typ == state.origType)
-        state
-      }
-      memoizeValueIR(ctx, ir.getChild(childIdx).asInstanceOf[IR], requestedType, memo, childEnv)
+    def recurStreamFold(binds: (TypeState, TypeState) => BindingEnv[TypeState]): Unit = {
+      val accState = TypeState(ir.getChild(1).asInstanceOf[IR].typ)
+      val valueState = TypeState(elementType(ir.getChild(0).asInstanceOf[IR].typ))
+      val body = ir.getChild(2).asInstanceOf[IR]
+      recurWithEnv(body, body.typ, binds(accState, valueState))
+      recurMax(ir, 1)
+      recur(ir, 0, TStream(valueState.newType))
+    }
+
+    def recurZipJoinF(
+      joinF: IR,
+      struct: TStruct,
+      key: IndexedSeq[String],
+    )(
+      binds: (TypeState, TypeState) => BindingEnv[TypeState]
+    ): Type = {
+      val keyState = TypeState(struct.typeAfterSelectNames(key))
+      val valsState = TypeState(TArray(struct))
+      recurWithEnv(joinF, tcoerce[TStream](requestedType).elementType, binds(keyState, valsState))
+      elementType(valsState.requireFieldsInElt(key).newType)
     }
 
     memo.requestedType.bind(ir, requestedType)
@@ -1370,21 +1440,12 @@ object PruneDeadFields extends Logging {
 
         recur(ir, 0, loop(requestedType, _typ, v.typ))
 
-      case ir: If =>
+      case _: If | _: Switch | _: RunAgg | _: AggFilter =>
         recurMax(ir, 0)
-        recur(ir, 1, requestedType)
-        recur(ir, 2, requestedType)
-
-      case Switch(_, _, cases) =>
-        recurMax(ir, 0)
-        recur(ir, 1, requestedType)
-        cases.indices.foreach(i => recur(ir, i + 2, requestedType))
+        (1 until ir.children.size).foreach(recur(ir, _, requestedType))
 
       case Coalesce(values) =>
         values.indices.foreach(recur(ir, _, requestedType))
-
-      case Consume(_) =>
-        recurMax(ir, 0)
 
       case Block(bindings, body) =>
         val typeStates = mutable.HashMap.empty[Name, TypeState]
@@ -1406,13 +1467,9 @@ object PruneDeadFields extends Logging {
 //        env.eval.lookupOption(name).foreach(_.union(requestedType))
         env.eval(name).union(requestedType): Unit
 
-      case MakeArray(args, _) =>
+      case _: MakeArray | _: MakeStream =>
         val eltType = TIterable.elementType(requestedType)
-        args.indices.foreach(recur(ir, _, eltType))
-
-      case MakeStream(args, _, _) =>
-        val eltType = TIterable.elementType(requestedType)
-        args.indices.foreach(recur(ir, _, eltType))
+        (0 until ir.children.size).foreach(recur(ir, _, eltType))
 
       case ir: ArrayRef =>
         recur(ir, 0, TArray(requestedType))
@@ -1421,11 +1478,7 @@ object PruneDeadFields extends Logging {
       case ir: ArrayLen =>
         recurMin(ir, 0)
 
-      case ir: StreamTake =>
-        recur(ir, 0, requestedType)
-        recurMax(ir, 1)
-
-      case ir: StreamDrop =>
+      case _: StreamTake | _: StreamDrop =>
         recur(ir, 0, requestedType)
         recurMax(ir, 1)
 
@@ -1453,32 +1506,41 @@ object PruneDeadFields extends Logging {
           TStream(unify(origStructT, reqStructT, selectKey(origStructT, key))),
         )
 
-      case StreamZip(as, names, _, behavior, _) =>
-        val bodyBindings = recurWithBindings(ir, as.length, TIterable.elementType(requestedType))
-        if (
-          behavior == ArrayZipBehavior.AssumeSameLength && names.forall(bodyBindings(_).isUndefined)
-        ) {
+      case StreamZip(as, names, body, behavior, _) =>
+        val states = as.map(a => TypeState(elementType(a.typ)))
+        recurWithEnv(
+          body,
+          TIterable.elementType(requestedType),
+          Binds.streamZip(env, names, states),
+        )
+        if (behavior == ArrayZipBehavior.AssumeSameLength && states.forall(_.isUndefined)) {
           recurMin(ir, 0)
         } else {
           as.indices.foreach { i =>
-            val state = bodyBindings(names(i))
+            val state = states(i)
             if (behavior != ArrayZipBehavior.AssumeSameLength || !state.isUndefined) {
               recur(ir, i, TStream(state.newType))
             }
           }
         }
 
-      case StreamZipJoin(as, key, _, curVals, _) =>
-        val requestedEltType = tcoerce[TStream](requestedType).elementType
-        val valsState = recurWithBindings(ir, as.length, requestedEltType)(curVals)
-        val childRequestedEltType = elementType(valsState.requireFieldsInElt(key).newType)
+      case StreamZipJoin(as, key, curKey, curVals, joinF) =>
+        val struct = tcoerce[TStruct](elementType(as.head.typ))
+        val childRequestedEltType =
+          recurZipJoinF(joinF, struct, key)(Binds.streamZipJoin(env, curKey, curVals, _, _))
         as.indices.foreach(recur(ir, _, TStream(childRequestedEltType)))
 
-      case StreamZipJoinProducers(_, ctxName, _, key, _, curVals, _) =>
-        val requestedEltType = tcoerce[TStream](requestedType).elementType
-        val valsState = recurWithBindings(ir, 2, requestedEltType)(curVals)
-        val producerRequestedEltType = elementType(valsState.requireFieldsInElt(key).newType)
-        val ctxState = recurWithBindings(ir, 1, TStream(producerRequestedEltType))(ctxName)
+      case StreamZipJoinProducers(contexts, ctxName, makeProducer, key, curKey, curVals, joinF) =>
+        val struct = tcoerce[TStruct](elementType(makeProducer.typ))
+        val producerRequestedEltType = recurZipJoinF(joinF, struct, key)(
+          Binds.streamZipJoinProducersJoinF(env, curKey, curVals, _, _)
+        )
+        val ctxState = TypeState(elementType(contexts.typ))
+        recurWithEnv(
+          makeProducer,
+          TStream(producerRequestedEltType),
+          Binds.streamZipJoinProducersMakeProducer(env, ctxName, ctxState),
+        )
         recur(ir, 0, TArray(ctxState.newType))
 
       case StreamMultiMerge(as, key) =>
@@ -1487,42 +1549,63 @@ object PruneDeadFields extends Logging {
         val childRequestedEltType = unify(eltType, requestedEltType, selectKey(eltType, key))
         as.indices.foreach(recur(ir, _, TStream(childRequestedEltType)))
 
-      case _: StreamFilter | _: StreamTakeWhile | _: StreamDropWhile =>
-        val Seq(eltState) = recurMaxWithBindings(ir, 1).values.toSeq
-        val valueType = eltState.union(TIterable.elementType(requestedType)).newType
-        recur(ir, 0, TStream(valueType))
+      case StreamFilter(_, name, _) =>
+        recurStreamFilter(Binds.streamFilter(env, name, _))
+
+      case StreamTakeWhile(_, name, _) =>
+        recurStreamFilter(Binds.streamTakeWhile(env, name, _))
+
+      case StreamDropWhile(_, name, _) =>
+        recurStreamFilter(Binds.streamDropWhile(env, name, _))
 
       case StreamFlatMap(_, name, _) =>
-        val eltState = recurWithBindings(ir, 1, requestedType)(name)
-        recur(ir, 0, TStream(eltState.newType))
+        recurMap(requestedType)(Binds.streamFlatMap(env, name, _))
 
-      case _: StreamFold | _: StreamScan =>
-        val valueName = ir match {
-          case StreamFold(_, _, _, valueName, _) => valueName
-          case StreamScan(_, _, _, valueName, _) => valueName
-        }
-        val valueState = recurMaxWithBindings(ir, 2)(valueName)
-        recurMax(ir, 1)
+      case StreamFold(_, _, accumName, valueName, _) =>
+        recurStreamFold(Binds.streamFold(env, accumName, valueName, _, _))
+
+      case StreamScan(_, _, accumName, valueName, _) =>
+        recurStreamFold(Binds.streamScan(env, accumName, valueName, _, _))
+
+      case StreamFold2(a, accum, valueName, seq, result) =>
+        val accumNames = accum.map(_._1)
+        val accStates = accum.map { case (_, init) => TypeState(init.typ) }
+        val valueState = TypeState(elementType(a.typ))
+        recurWithEnv(result, requestedType, Binds.streamFold2Result(env, accumNames, accStates))
+        val seqEnv = Binds.streamFold2Seq(env, valueName, accumNames, valueState, accStates)
+        seq.foreach(s => recurWithEnv(s, s.typ, seqEnv))
+        accum.indices.foreach(i => recurMax(ir, i + 1))
         recur(ir, 0, TStream(valueState.newType))
 
-      case StreamFold2(_, accum, valueName, seq, _) =>
-        recur(ir, 2 * accum.length + 1, requestedType)
-        val seqBindings = mutable.HashMap.empty[Name, TypeState]
-        seq.indices.foreach(i => recurMaxWithTypeStates(ir, accum.length + 1 + i, seqBindings))
-        accum.indices.foreach(i => recurMax(ir, i + 1))
-        recur(ir, 0, TStream(seqBindings(valueName).newType))
-
-      case StreamJoinRightDistinct(_, _, lKey, rKey, l, r, _, _) =>
-        val states = recurWithBindings(ir, 2, TIterable.elementType(requestedType))
-        val (lState, rState) = (states(l), states(r))
+      case StreamJoinRightDistinct(left, right, lKey, rKey, l, r, joinF, _) =>
+        val lState = TypeState(elementType(left.typ))
+        val rState = TypeState(elementType(right.typ))
+        recurWithEnv(
+          joinF,
+          TIterable.elementType(requestedType),
+          Binds.streamJoinRightDistinct(env, l, r, lState, rState),
+        )
         val lRequested = lState.requireFields(lKey).newType
         val rRequested = rState.requireFields(rKey).newType
         recur(ir, 0, TStream(lRequested))
         recur(ir, 1, TStream(rRequested))
 
-      case StreamLeftIntervalJoin(_, _, keyFieldName, intervalFieldName, lEltName, rEltName, _) =>
-        val states = recurWithBindings(ir, 2, elementType(requestedType))
-        val (lState, rState) = (states(lEltName), states(rEltName))
+      case StreamLeftIntervalJoin(
+            left,
+            right,
+            keyFieldName,
+            intervalFieldName,
+            lEltName,
+            rEltName,
+            body,
+          ) =>
+        val lState = TypeState(elementType(left.typ))
+        val rState = TypeState(TArray(elementType(right.typ)))
+        recurWithEnv(
+          body,
+          elementType(requestedType),
+          Binds.streamLeftIntervalJoin(env, lEltName, rEltName, lState, rState),
+        )
         val lRequestedType = lState.requireFields(FastSeq(keyFieldName)).newType
         val rEltType = elementType(rState.origType).asInstanceOf[TStruct]
         val rRequestedType =
@@ -1530,23 +1613,15 @@ object PruneDeadFields extends Logging {
         recur(ir, 0, TStream(lRequestedType))
         recur(ir, 1, TStream(elementType(rRequestedType)))
 
-      case ArraySort(_, left, right, _) =>
-        val states = recurMaxWithBindings(ir, 1)
-        val (lState, rState) = (states(left), states(right))
-        val requestedElementType = lState
-          .union(rState.newType)
-          .union(TIterable.elementType(requestedType))
-          .newType
+      case ArraySort(a, left, right, lessThan) =>
+        val eltState = TypeState(elementType(a.typ))
+        recurWithEnv(lessThan, lessThan.typ, Binds.arraySort(env, left, right, eltState, eltState))
+        val requestedElementType = eltState.union(TIterable.elementType(requestedType)).newType
         recur(ir, 0, TStream(requestedElementType))
-
-      case ArrayMaximalIndependentSet(_, tiebreaker) =>
-        if (tiebreaker.nonEmpty) recurMax(ir, 1)
-        recurMax(ir, 0)
 
       case StreamFor(_, name, _) =>
         assert(requestedType == TVoid)
-        val eltState = recurMaxWithBindings(ir, 1)(name)
-        recur(ir, 0, TStream(eltState.newType))
+        recurMap(requestedType)(Binds.streamFor(env, name, _))
 
       case MakeNDArray(data, _, _, _) =>
         val elementType = requestedType.asInstanceOf[TNDArray].elementType
@@ -1557,35 +1632,47 @@ object PruneDeadFields extends Logging {
         recurMax(ir, 1)
         recurMax(ir, 2)
 
-      case NDArrayMap(nd, name, _) =>
-        val eltState =
-          recurWithBindings(ir, 1, requestedType.asInstanceOf[TNDArray].elementType)(name)
-        val eltType =
-          nd.typ.asInstanceOf[TNDArray].copy(elementType = eltState.newType)
-        recur(ir, 0, eltType)
+      case NDArrayMap(nd, name, body) =>
+        val ndType = nd.typ.asInstanceOf[TNDArray]
+        val eltState = TypeState(ndType.elementType)
+        recurWithEnv(
+          body,
+          requestedType.asInstanceOf[TNDArray].elementType,
+          Binds.ndArrayMap(env, name, eltState),
+        )
+        recur(ir, 0, ndType.copy(elementType = eltState.newType))
 
-      case NDArrayMap2(left, right, lName, rName, _, _) =>
-        val states = recurWithBindings(ir, 2, requestedType.asInstanceOf[TNDArray].elementType)
-        val (lState, rState) = (states(lName), states(rName))
-        recur(ir, 0, left.typ.asInstanceOf[TNDArray].copy(elementType = lState.newType))
-        recur(ir, 1, right.typ.asInstanceOf[TNDArray].copy(elementType = rState.newType))
+      case NDArrayMap2(left, right, lName, rName, body, _) =>
+        val lType = left.typ.asInstanceOf[TNDArray]
+        val rType = right.typ.asInstanceOf[TNDArray]
+        val lState = TypeState(lType.elementType)
+        val rState = TypeState(rType.elementType)
+        recurWithEnv(
+          body,
+          requestedType.asInstanceOf[TNDArray].elementType,
+          Binds.ndArrayMap2(env, lName, rName, lState, rState),
+        )
+        recur(ir, 0, lType.copy(elementType = lState.newType))
+        recur(ir, 1, rType.copy(elementType = rState.newType))
 
-      case AggExplode(_, name, _, _) =>
-        val eltState = recurWithBindings(ir, 1, requestedType)(name)
-        recur(ir, 0, TStream(eltState.newType))
-
-      case AggFilter(_, _, _) =>
-        recur(ir, 1, requestedType)
-        recurMax(ir, 0)
+      case AggExplode(_, name, _, isScan) =>
+        val scope = if (isScan) Scope.SCAN else Scope.AGG
+        recurMap(requestedType)(Binds.aggExplode(env, scope, name, _))
 
       case AggGroupBy(_, _, _) =>
         val tdict = requestedType.asInstanceOf[TDict]
         recur(ir, 1, tdict.valueType)
         recur(ir, 0, tdict.keyType)
 
-      case AggArrayPerElement(_, elementName, _, _, knownLength, _) =>
-        val eltState =
-          recurWithBindings(ir, 1, TIterable.elementType(requestedType))(elementName)
+      case AggArrayPerElement(a, elementName, indexName, aggBody, knownLength, isScan) =>
+        val eltState = TypeState(elementType(a.typ))
+        val indexState = TypeState(TInt32)
+        val scope = if (isScan) Scope.SCAN else Scope.AGG
+        recurWithEnv(
+          aggBody,
+          TIterable.elementType(requestedType),
+          Binds.aggArrayPerElement(env, scope, elementName, indexName, eltState, indexState),
+        )
         recur(ir, 0, TArray(eltState.newType))
         if (knownLength.nonEmpty) recurMax(ir, 2)
 
@@ -1605,29 +1692,22 @@ object PruneDeadFields extends Logging {
           recur(ir, initOpArgs.length + i, req)
         }
 
-      case ir: AggFold =>
-        (0 until 3).foreach(i => recurMax(ir, i))
-
       case StreamAgg(_, name, _) =>
-        val eltState = recurWithBindings(ir, 1, requestedType)(name)
-        recur(ir, 0, TStream(eltState.newType))
+        recurMap(requestedType)(Binds.streamAgg(env, name, _))
 
-      case _: StreamMap | _: StreamAggScan =>
-        val Seq(eltState) =
-          recurWithBindings(ir, 1, TIterable.elementType(requestedType)).values.toSeq
-        recur(ir, 0, TStream(eltState.newType))
+      case StreamMap(_, name, _) =>
+        recurMap(TIterable.elementType(requestedType))(Binds.streamMap(env, name, _))
 
-      case ir: RunAgg =>
-        recurMax(ir, 0)
-        recur(ir, 1, requestedType)
+      case StreamAggScan(_, name, _) =>
+        recurMap(TIterable.elementType(requestedType))(Binds.streamAggScan(env, name, _))
 
-      case RunAggScan(_, name, _, _, _, _) =>
-        val bindings = mutable.HashMap.empty[Name, TypeState]
-
-        recurWithTypeStates(ir, 3, TIterable.elementType(requestedType), bindings)
-        recurMaxWithTypeStates(ir, 2, bindings)
+      case RunAggScan(a, name, _, seqs, result, _) =>
+        val eltState = TypeState(elementType(a.typ))
+        val bodyEnv = Binds.runAggScan(env, name, eltState)
+        recurWithEnv(result, TIterable.elementType(requestedType), bodyEnv)
+        recurWithEnv(seqs, seqs.typ, bodyEnv)
         recurMax(ir, 1)
-        recur(ir, 0, TStream(bindings(name).newType))
+        recur(ir, 0, TStream(eltState.newType))
 
       case MakeStruct(fields) =>
         val sType = requestedType.asInstanceOf[TStruct]
@@ -1674,10 +1754,6 @@ object PruneDeadFields extends Logging {
         val tupleDep = TTuple(FastSeq(TupleField(idx, requestedType)))
         recur(ir, 0, tupleDep)
 
-      case ir: ConsoleLog =>
-        recur(ir, 0, TString)
-        recurMax(ir, 1)
-
       case MatrixCount(child) =>
         memoizeMatrixIR(ctx, child, minimal(child.typ), memo)
 
@@ -1707,51 +1783,56 @@ object PruneDeadFields extends Logging {
           memo,
         )
 
-      case TableToValueApply(child, _) =>
-        memoizeTableIR(ctx, child, child.typ, memo)
-
-      case MatrixToValueApply(child, _) =>
-        memoizeMatrixIR(ctx, child, child.typ, memo)
-
       case BlockMatrixToValueApply(child, _) =>
         memoizeBlockMatrixIR(ctx, child, child.typ, memo)
 
-      case TableAggregate(child, _) =>
-        val states = recurMaxWithBindings(ir, 1)
-        val (globalState, rowState) = (states(TableIR.globalName), states(TableIR.rowName))
+      case TableAggregate(child, query) =>
+        val states = new TableStates(child.typ)
+        recurWithEnv(query, query.typ, Binds.tableAggregate(env, states.global, states.row))
         val dep = TableType(
           key = child.typ.key,
-          rowType = rowState.requireFields(child.typ.key).newStructType,
-          globalType = globalState.newStructType,
+          rowType = states.row.requireFields(child.typ.key).newStructType,
+          globalType = states.global.newStructType,
         )
         memoizeTableIR(ctx, child, dep, memo)
 
-      case MatrixAggregate(child, _) =>
-        val states = recurMaxWithBindings(ir, 1)
-        val globalState = states(MatrixIR.globalName)
-        val colState = states(MatrixIR.colName)
-        val rowState = states(MatrixIR.rowName)
-        val entryState = states(MatrixIR.entryName)
+      case MatrixAggregate(child, query) =>
+        val states = new MatrixStates(child.typ)
+        recurWithEnv(
+          query,
+          query.typ,
+          Binds.matrixAggregate(env, states.global, states.col, states.row, states.entry),
+        )
         val dep = MatrixType(
           rowKey = child.typ.rowKey,
           colKey = FastSeq(),
-          rowType = rowState.requireFields(child.typ.rowKey).newStructType,
-          entryType = entryState.newStructType,
-          colType = colState.newStructType,
-          globalType = globalState.newStructType,
+          rowType = states.row.requireFields(child.typ.rowKey).newStructType,
+          entryType = states.entry.newStructType,
+          colType = states.col.newStructType,
+          globalType = states.global.newStructType,
         )
         memoizeMatrixIR(ctx, child, dep, memo)
 
-      case TailLoop(_, params, _, _) =>
-        val paramStates = recurMaxWithBindings(ir, params.length)
-        params.view.zipWithIndex.foreach { case ((name, _), i) =>
-          recur(ir, i, paramStates(name).newType)
-        }
+      case TailLoop(name, params, resultType, body) =>
+        val argTypes = params.map(_._2.typ)
+        val paramStates = argTypes.map(TypeState(_))
+        val recurState = TypeState(TTuple(TTuple(argTypes: _*), resultType))
+        recurWithEnv(
+          body,
+          body.typ,
+          Binds.tailLoop(env, name, params.map(_._1), paramStates, recurState),
+        )
+        paramStates.indices.foreach(i => recur(ir, i, paramStates(i).newType))
 
-      case CollectDistributedArray(_, _, cname, gname, _, _, _, _) =>
+      case CollectDistributedArray(contexts, globals, cname, gname, body, _, _, _) =>
         recur(ir, 3, TString)
-        val states = recurWithBindings(ir, 2, requestedType.asInstanceOf[TArray].elementType)
-        val (contextState, globalState) = (states(cname), states(gname))
+        val contextState = TypeState(elementType(contexts.typ))
+        val globalState = TypeState(globals.typ)
+        recurWithEnv(
+          body,
+          requestedType.asInstanceOf[TArray].elementType,
+          Binds.collectDistributedArray(env, cname, gname, contextState, globalState),
+        )
         recur(ir, 1, globalState.newType)
         recur(ir, 0, TStream(contextState.newType))
 
@@ -1767,6 +1848,10 @@ object PruneDeadFields extends Logging {
         }
     }
   }
+
+  private def rebuiltEnv(env: BindingEnv[Type], ir: BaseIR, i: Int, children: BaseIR*)
+    : BindingEnv[Type] =
+    ChildEnv.get(env, ir, children.toFastSeq, i)((_, t) => t)
 
   def rebuild(
     ctx: ExecuteContext,
@@ -1788,13 +1873,13 @@ object PruneDeadFields extends Logging {
       case TableGen(contexts, globals, cname, gname, body, partitioner, errorId) =>
         val newContexts = rebuildIR(ctx, contexts, BindingEnv.empty, memo)
         val newGlobals = rebuildIR(ctx, globals, BindingEnv.empty, memo)
-        val bodyEnv = Env(cname -> TIterable.elementType(newContexts.typ), gname -> newGlobals.typ)
+        val bodyEnv = rebuiltEnv(BindingEnv.empty, tir, 2, newContexts, newGlobals)
         TableGen(
           contexts = newContexts,
           globals = newGlobals,
           cname = cname,
           gname = gname,
-          body = rebuildIR(ctx, body, BindingEnv(bodyEnv), memo),
+          body = rebuildIR(ctx, body, bodyEnv, memo),
           partitioner.coarsen(requestedType.key.length),
           errorId,
         )
@@ -1809,19 +1894,11 @@ object PruneDeadFields extends Logging {
         TableRead(requestedTypeWithKey, dropRows, tr)
       case TableFilter(child, pred) =>
         val child2 = rebuild(ctx, child, memo)
-        val pred2 = rebuildIR(ctx, pred, BindingEnv(child2.typ.rowEnv), memo)
+        val pred2 = rebuildIR(ctx, pred, rebuiltEnv(BindingEnv.empty, tir, 1, child2), memo)
         TableFilter(child2, pred2)
       case TableMapPartitions(child, gName, pName, body, requestedKey, allowedOverlap) =>
         val child2 = rebuild(ctx, child, memo)
-        val body2 = rebuildIR(
-          ctx,
-          body,
-          BindingEnv(Env(
-            gName -> child2.typ.globalType,
-            pName -> TStream(child2.typ.rowType),
-          )),
-          memo,
-        )
+        val body2 = rebuildIR(ctx, body, rebuiltEnv(BindingEnv.empty, tir, 1, child2), memo)
         val body2ElementType = TIterable.elementType(body2.typ).asInstanceOf[TStruct]
         val child2Keyed = if (child2.typ.key.exists(k => !body2ElementType.hasField(k)))
           TableKeyBy(child2, child2.typ.key.takeWhile(body2ElementType.hasField))
@@ -1839,12 +1916,7 @@ object PruneDeadFields extends Logging {
         )
       case TableMapRows(child, newRow) =>
         val child2 = rebuild(ctx, child, memo)
-        val newRow2 = rebuildIR(
-          ctx,
-          newRow,
-          BindingEnv(child2.typ.rowEnv, scan = Some(child2.typ.rowEnv)),
-          memo,
-        )
+        val newRow2 = rebuildIR(ctx, newRow, rebuiltEnv(BindingEnv.empty, tir, 1, child2), memo)
         val newRowType = newRow2.typ.asInstanceOf[TStruct]
         val child2Keyed = if (child2.typ.key.exists(k => !newRowType.hasField(k))) {
           val upcastKey = child2.typ.key.takeWhile(newRowType.hasField)
@@ -1857,12 +1929,7 @@ object PruneDeadFields extends Logging {
         val child2 = rebuild(ctx, child, memo)
         TableMapGlobals(
           child2,
-          rebuildIR(
-            ctx,
-            newGlobals,
-            BindingEnv(child2.typ.globalEnv, agg = Some(child2.typ.rowEnv)),
-            memo,
-          ),
+          rebuildIR(ctx, newGlobals, rebuiltEnv(BindingEnv.empty, tir, 1, child2), memo),
         )
       case TableKeyBy(child, _, isSorted, nPartitions) =>
         var child2 = rebuild(ctx, child, memo)
@@ -1914,22 +1981,12 @@ object PruneDeadFields extends Logging {
         val child2 = rebuild(ctx, child, memo)
         TableAggregateByKey(
           child2,
-          rebuildIR(
-            ctx,
-            expr,
-            BindingEnv(child2.typ.globalEnv, agg = Some(child2.typ.rowEnv)),
-            memo,
-          ),
+          rebuildIR(ctx, expr, rebuiltEnv(BindingEnv.empty, tir, 1, child2), memo),
         )
       case TableKeyByAndAggregate(child, expr, newKey, nPartitions, bufferSize) =>
         val child2 = rebuild(ctx, child, memo)
-        val expr2 = rebuildIR(
-          ctx,
-          expr,
-          BindingEnv(child2.typ.globalEnv, agg = Some(child2.typ.rowEnv)),
-          memo,
-        )
-        val newKey2 = rebuildIR(ctx, newKey, BindingEnv(child2.typ.rowEnv), memo)
+        val expr2 = rebuildIR(ctx, expr, rebuiltEnv(BindingEnv.empty, tir, 1, child2), memo)
+        val newKey2 = rebuildIR(ctx, newKey, rebuiltEnv(BindingEnv.empty, tir, 2, child2), memo)
         TableKeyByAndAggregate(child2, expr2, newKey2, nPartitions, bufferSize)
       case TableRename(child, rowMap, globalMap) =>
         val child2 = rebuild(ctx, child, memo)
@@ -1977,28 +2034,31 @@ object PruneDeadFields extends Logging {
         MatrixRead(requestedTypeWithKeys, dropCols, dropRows, reader)
       case MatrixFilterCols(child, pred) =>
         val child2 = rebuild(ctx, child, memo)
-        MatrixFilterCols(child2, rebuildIR(ctx, pred, BindingEnv(child2.typ.colEnv), memo))
+        MatrixFilterCols(
+          child2,
+          rebuildIR(ctx, pred, rebuiltEnv(BindingEnv.empty, mir, 1, child2), memo),
+        )
       case MatrixFilterRows(child, pred) =>
         val child2 = rebuild(ctx, child, memo)
-        MatrixFilterRows(child2, rebuildIR(ctx, pred, BindingEnv(child2.typ.rowEnv), memo))
+        MatrixFilterRows(
+          child2,
+          rebuildIR(ctx, pred, rebuiltEnv(BindingEnv.empty, mir, 1, child2), memo),
+        )
       case MatrixFilterEntries(child, pred) =>
         val child2 = rebuild(ctx, child, memo)
-        MatrixFilterEntries(child2, rebuildIR(ctx, pred, BindingEnv(child2.typ.entryEnv), memo))
+        MatrixFilterEntries(
+          child2,
+          rebuildIR(ctx, pred, rebuiltEnv(BindingEnv.empty, mir, 1, child2), memo),
+        )
       case MatrixMapEntries(child, newEntries) =>
         val child2 = rebuild(ctx, child, memo)
-        MatrixMapEntries(child2, rebuildIR(ctx, newEntries, BindingEnv(child2.typ.entryEnv), memo))
+        MatrixMapEntries(
+          child2,
+          rebuildIR(ctx, newEntries, rebuiltEnv(BindingEnv.empty, mir, 1, child2), memo),
+        )
       case MatrixMapRows(child, newRow) =>
         val child2 = rebuild(ctx, child, memo)
-        val newRow2 = rebuildIR(
-          ctx,
-          newRow,
-          BindingEnv(
-            child2.typ.rowEnv,
-            agg = Some(child2.typ.entryEnv),
-            scan = Some(child2.typ.rowEnv),
-          ),
-          memo,
-        )
+        val newRow2 = rebuildIR(ctx, newRow, rebuiltEnv(BindingEnv.empty, mir, 1, child2), memo)
         val newRowType = newRow2.typ.asInstanceOf[TStruct]
         val child2Keyed = if (child2.typ.rowKey.exists(k => !newRowType.hasField(k)))
           MatrixKeyRowsBy(child2, child2.typ.rowKey.takeWhile(newRowType.hasField))
@@ -2007,16 +2067,7 @@ object PruneDeadFields extends Logging {
         MatrixMapRows(child2Keyed, newRow2)
       case MatrixMapCols(child, newCol, newKey) =>
         val child2 = rebuild(ctx, child, memo)
-        val newCol2 = rebuildIR(
-          ctx,
-          newCol,
-          BindingEnv(
-            child2.typ.colEnv,
-            agg = Some(child2.typ.entryEnv),
-            scan = Some(child2.typ.colEnv),
-          ),
-          memo,
-        )
+        val newCol2 = rebuildIR(ctx, newCol, rebuiltEnv(BindingEnv.empty, mir, 1, child2), memo)
         val newColType = newCol2.typ.asInstanceOf[TStruct]
         val newKey2 = newKey match {
           case Some(nk) => Some(nk.takeWhile(newColType.hasField))
@@ -2028,7 +2079,10 @@ object PruneDeadFields extends Logging {
         MatrixMapCols(child2, newCol2, newKey2)
       case MatrixMapGlobals(child, newGlobals) =>
         val child2 = rebuild(ctx, child, memo)
-        MatrixMapGlobals(child2, rebuildIR(ctx, newGlobals, BindingEnv(child2.typ.globalEnv), memo))
+        MatrixMapGlobals(
+          child2,
+          rebuildIR(ctx, newGlobals, rebuiltEnv(BindingEnv.empty, mir, 1, child2), memo),
+        )
       case MatrixKeyRowsBy(child, keys, isSorted) =>
         val child2 = rebuild(ctx, child, memo)
         val keys2 = keys.takeWhile(child2.typ.rowType.hasField)
@@ -2037,35 +2091,15 @@ object PruneDeadFields extends Logging {
         val child2 = rebuild(ctx, child, memo)
         MatrixAggregateRowsByKey(
           child2,
-          rebuildIR(
-            ctx,
-            entryExpr,
-            BindingEnv(child2.typ.colEnv, agg = Some(child2.typ.entryEnv)),
-            memo,
-          ),
-          rebuildIR(
-            ctx,
-            rowExpr,
-            BindingEnv(child2.typ.globalEnv, agg = Some(child2.typ.rowEnv)),
-            memo,
-          ),
+          rebuildIR(ctx, entryExpr, rebuiltEnv(BindingEnv.empty, mir, 1, child2), memo),
+          rebuildIR(ctx, rowExpr, rebuiltEnv(BindingEnv.empty, mir, 2, child2), memo),
         )
       case MatrixAggregateColsByKey(child, entryExpr, colExpr) =>
         val child2 = rebuild(ctx, child, memo)
         MatrixAggregateColsByKey(
           child2,
-          rebuildIR(
-            ctx,
-            entryExpr,
-            BindingEnv(child2.typ.rowEnv, agg = Some(child2.typ.entryEnv)),
-            memo,
-          ),
-          rebuildIR(
-            ctx,
-            colExpr,
-            BindingEnv(child2.typ.globalEnv, agg = Some(child2.typ.colEnv)),
-            memo,
-          ),
+          rebuildIR(ctx, entryExpr, rebuiltEnv(BindingEnv.empty, mir, 1, child2), memo),
+          rebuildIR(ctx, colExpr, rebuiltEnv(BindingEnv.empty, mir, 2, child2), memo),
         )
       case MatrixUnionRows(children) =>
         val requestedType = memo.requestedType.lookup(mir).asInstanceOf[MatrixType]
@@ -2225,18 +2259,20 @@ object PruneDeadFields extends Logging {
           requestedType = TStream(dep.elementType),
         )
       case StreamZip(as, names, body, b, errorID) =>
-        val (newAs, newNames) = as.lazyZip(names)
-          .flatMap { case (a, name) =>
-            if (memo.requestedType.contains(a)) Some((rebuildIR(ctx, a, env, memo), name)) else None
-          }
-          .unzip
+        val (newAs, newNames) =
+          as.lazyZip(names)
+            .flatMap { case (a, name) =>
+              Option.when(memo.requestedType.contains(a))((rebuildIR(ctx, a, env, memo), name))
+            }
+            .unzip
+
         StreamZip(
           newAs,
           newNames,
           rebuildIR(
             ctx,
             body,
-            env.bindEval(newNames.zip(newAs.map(a => TIterable.elementType(a.typ))): _*),
+            Binds.streamZip(env, newNames, newAs.map(a => elementType(a.typ))),
             memo,
           ),
           b,
@@ -2360,12 +2396,7 @@ object PruneDeadFields extends Logging {
           rebuildIR(ctx, globals, env, memo),
           memo.requestedType.lookup(globals).asInstanceOf[Type],
         )
-        val body2 = rebuildIR(
-          ctx,
-          body,
-          BindingEnv(Env(cname -> TIterable.elementType(contexts2.typ), gname -> globals2.typ)),
-          memo,
-        )
+        val body2 = rebuildIR(ctx, body, rebuiltEnv(env, ir, 2, contexts2, globals2), memo)
         val dynamicID2 = rebuildIR(ctx, dynamicID, env, memo)
         CollectDistributedArray(contexts2, globals2, cname, gname, body2, dynamicID2, staticID, tsd)
       case _ =>
@@ -2374,10 +2405,9 @@ object PruneDeadFields extends Logging {
             case valueIR: IR => rebuildIR(ctx, valueIR, childEnv, memo)
             case mir: MatrixIR => rebuild(ctx, mir, memo)
             case tir: TableIR => rebuild(ctx, tir, memo)
-            case bmir: BlockMatrixIR =>
-              bmir // NOTE Currently no BlockMatrixIRs would have dead fields
+            case bmir: BlockMatrixIR => bmir // BlockMatrixIRs have no dead fields
           }
-        }.asInstanceOf[IR]
+        }
     }
   }
 
