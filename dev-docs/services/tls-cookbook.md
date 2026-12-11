@@ -87,6 +87,20 @@ kubectl get secrets ssl-config-batch -o json \
 
 ## Regenerate All the Certificates
 
+> [!TIP]
+> `python3 devbin/regenerate-internal-certs.py` runs the steps below for you. It checks prerequisites, backs up the
+> current secrets in the cluster, freezes CI merges and deploys (via `hailctl curl`, so it needs the repo venv and a
+> developer login), regenerates and restarts with confirmations, verifies the result and unfreezes CI. If something
+> goes wrong after it froze CI, it leaves CI frozen; if CI was already frozen, it is always left frozen, so verify the
+> result yourself before unfreezing. It does not freeze CI for a dev namespace or with `--no-ci-freeze`, and a failure
+> before the freeze (e.g. a prerequisite) leaves CI as it was. If a `kubectl` or `create_certs.py` step fails, its output
+> goes to a private file (named in the error) rather than the terminal, as it can contain private keys. It also supports `--rollback`, `--cleanup-backups`, `--namespace <ns>` for trying it
+> on a dev namespace first, and `--no-ci-freeze` for when CI itself is unreachable. In a dev namespace it only checks
+> the secrets and that the restarts rolled out, not the public healthchecks, so check the services yourself before
+> treating a dev run as a success.
+
+The root and service certificates are valid for one year, so we recommend regenerating them every 6 months.
+
 If something has gone wrong, a relatively straightforward way to get back to
 working is to regenerate all the certificates. This procedure will cause
 downtime: services using the old certs will not trust servers using the new

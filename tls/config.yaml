@@ -30,7 +30,7 @@ principals:
 - name: gateway
   domains:
     - gateway
-  unmanged: True
+  unmanaged: True
   kind: nginx
 - name: website
   domains:
@@ -44,7 +44,7 @@ principals:
 - name: internal-gateway
   domains:
     - internal-gateway
-  unmanged: True
+  unmanaged: True
   kind: nginx
 - name: monitoring
   domains:
