@@ -1072,3 +1072,26 @@ def test_reading_no_field_of_a_struct_keeps_whether_it_is_missing_and_its_length
     actual = project(read_columnar(resource('columnar/0.1/table/all_types')))
     expected = project(all_types_table())
     assert actual.collect() == expected.collect()
+
+
+def test_count_uses_partition_counts_without_reading_row_files():
+    ht = keyed_table(6, 2)
+    path = new_temp_file(extension='ht')
+    write_columnar(ht, path)
+    for row_file in row_file_paths(path):
+        corrupt_column_chunks_except(row_file, set())
+
+    assert read_columnar(path).count() == 6
+
+
+def test_round_trip_repeated_large_strings_and_zero_dim_ndarray():
+    ht = hl.utils.range_table(4, n_partitions=2)
+    ht = ht.annotate(
+        arr_str=hl.if_else(ht.idx == 1, hl.empty_array('str'), [hl.str(ht.idx) * 400, '', hl.str(ht.idx + 1) * 600]),
+        arr_struct=[hl.struct(a=ht.idx, b=hl.str(ht.idx) * 300), hl.missing('struct{a: int32, b: str}')],
+        nd0=hl.nd.array(hl.float64(ht.idx)),
+    )
+    path = new_temp_file(extension='ht')
+    write_columnar(ht, path)
+
+    assert_reads_as(path, ht)

@@ -1,10 +1,10 @@
 package is.hail.io.columnar
 
-import is.hail.annotations.Region
+import is.hail.annotations.{Region, SafeNDArray}
 import is.hail.asm4s._
 import is.hail.backend.ExecuteContext
 import is.hail.collection.FastSeq
-import is.hail.expr.ir.{EmitCode, EmitCodeBuilder, EmitMethodBuilder, IEmitCode}
+import is.hail.expr.ir.{EmitCode, EmitCodeBuilder, EmitMethodBuilder, IEmitCode, TableReader}
 import is.hail.expr.ir.defs.PartitionReader
 import is.hail.expr.ir.streams.StreamProducer
 import is.hail.io.fs.FS
@@ -12,14 +12,25 @@ import is.hail.types.{RStruct, TypeWithRequiredness}
 import is.hail.types.arrow.ArrowSchemaConversion
 import is.hail.types.physical._
 import is.hail.types.physical.stypes.SValue
-import is.hail.types.physical.stypes.concrete.{SCanonicalCallValue, SPackedLocus, SPackedLocusValue}
-import is.hail.types.physical.stypes.interfaces.{primitive, SIndexableValue, SStreamValue}
+import is.hail.types.physical.stypes.concrete.{
+  SCanonicalCallValue, SPackedLocus, SPackedLocusValue, SStackStruct,
+}
+import is.hail.types.physical.stypes.interfaces.{
+  primitive, SIndexableValue, SStreamValue, SizeValueDyn,
+}
 import is.hail.types.virtual._
+import is.hail.utils.{fatal, Interval}
+import is.hail.variant.Locus
 
+import scala.collection.immutable.ArraySeq
 import scala.collection.mutable
 
+import java.nio.charset.StandardCharsets
+
+import org.apache.arrow.vector.types.pojo.Schema
 import org.apache.parquet.schema.{GroupType, MessageType, Type => ParquetType}
 import org.apache.parquet.schema.Type.Repetition
+import org.apache.spark.sql.Row
 import org.json4s.{Extraction, JValue}
 
 /** Reads one Parquet data file of the columnar format as a stream of Hail structs.
@@ -424,11 +435,11 @@ private class ColumnarValueEmitter(leaves: IndexedSeq[Value[ColumnarLeaf]], regi
   private def readPresent(cb: EmitCodeBuilder, node: ReadNode): SValue = node match {
     case n: LeafNode => readLeaf(cb, n)
     case n: StructNode =>
-      val s = n.pt.constructFromFields(
+      val s = SStackStruct.constructFromArgs(
         cb,
         region,
-        n.fields.map(f => EmitCode.fromI(cb.emb)(cb => read(cb, f))),
-        deepCopy = false,
+        n.pt.virtualType.asInstanceOf[TBaseStruct],
+        n.fields.map(f => EmitCode.fromI(cb.emb)(cb => read(cb, f))): _*
       )
       n.structural.foreach(i => cb += leaves(i).invoke[Int, Unit]("skip", n.repetitionLevel))
       s
@@ -472,33 +483,71 @@ private class ColumnarValueEmitter(leaves: IndexedSeq[Value[ColumnarLeaf]], regi
   }
 
   private def readNDArray(cb: EmitCodeBuilder, n: NDArrayNode): SValue = {
-    val shapeArray = read(cb, n.shape).getOrFatal(
-      cb,
-      "columnar reader: a present ndarray has a null shape",
-    ).asIndexable
+    val shapeLeaf = leaves(n.shape.element.leaves.head)
     cb.if_(
-      shapeArray.loadLength cne n.pt.nDims,
+      shapeLeaf.invoke[Int]("definitionLevel") < n.shape.definitionLevel,
+      cb._fatal("columnar reader: a present ndarray has a null shape"),
+    )
+    val shapeLen = cb.newLocal[Int]("columnar_ndarray_shape_len")
+    cb.if_(
+      shapeLeaf.invoke[Int]("definitionLevel") <= n.shape.definitionLevel, {
+        cb += shapeLeaf.invoke[Int, Unit]("skip", n.shape.repetitionLevel)
+        cb.assign(shapeLen, 0)
+      },
+      cb.assign(shapeLen, shapeLeaf.invoke[Int, Int]("countElements", n.shape.repetitionLevel + 1)),
+    )
+    cb.if_(
+      shapeLen cne n.pt.nDims,
       cb._fatal(s"columnar reader: an ndarray's shape does not have ${n.pt.nDims} dimensions"),
     )
-    val shape = (0 until n.pt.nDims).map { i =>
-      val dim = cb.memoize(shapeArray.loadElement(cb, i).getOrAssert(cb).asInt.value.toL)
+    val shape = (0 until n.pt.nDims).map { _ =>
+      val dim = cb.memoize(shapeLeaf.invoke[Int]("getInt").toL)
+      cb += shapeLeaf.invoke[Int, Unit]("skip", n.shape.element.repetitionLevel)
       cb.if_(dim < 0L, cb._fatal("columnar reader: an ndarray's shape has a negative dimension"))
-      dim
+      SizeValueDyn(dim)
     }
-    val data = read(cb, n.data).getOrAssert(cb).asIndexable
-    /* Each dimension is below 2^31, so a product saturated at 2^31 cannot overflow, and the
-     * saturated */
-    // value never equals the data's length, an Int. A zero dimension still gives a product of zero.
+
+    val dataLeaf = leaves(n.data.element.leaves.head)
+    val dataLen = cb.newLocal[Int]("columnar_ndarray_data_len")
+    cb.if_(
+      dataLeaf.invoke[Int]("definitionLevel") <= n.data.definitionLevel, {
+        cb += dataLeaf.invoke[Int, Unit]("skip", n.data.repetitionLevel)
+        cb.assign(dataLen, 0)
+      },
+      cb.assign(dataLen, dataLeaf.invoke[Int, Int]("countElements", n.data.repetitionLevel + 1)),
+    )
+    // Each dimension is below 2^31, so a product saturated at 2^31 cannot overflow, and the
+    /* saturated value never equals dataLen (an Int). A zero dimension still gives a product of
+     * zero. */
     val size = cb.newLocal[Long]("columnar_ndarray_size", 1L)
     shape.foreach { dim =>
       cb.assign(size, size * dim)
       cb.if_(size > Int.MaxValue.toLong, cb.assign(size, Int.MaxValue.toLong + 1L))
     }
     cb.if_(
-      data.loadLength.toL cne size,
+      dataLen.toL cne size,
       cb._fatal("columnar reader: an ndarray's data does not match its shape"),
     )
-    n.pt.constructByCopyingArray(shape, n.pt.makeRowMajorStrides(shape, cb), data, cb, region)
+
+    val strides = n.pt.makeRowMajorStrides(shape, cb)
+    val nd = n.pt.constructUninitialized(shape, strides, cb, region)
+    val dataAddr = nd.firstDataAddress
+    val i = cb.newLocal[Int]("columnar_ndarray_i", 0)
+    val elemSize = n.pt.elementType.byteSize
+    cb.while_(
+      i < dataLen, {
+        val elem = read(cb, n.data.element).getOrAssert(cb)
+        n.pt.elementType.storeAtAddress(
+          cb,
+          dataAddr + i.toL * elemSize,
+          region,
+          elem,
+          deepCopy = false,
+        )
+        cb.assign(i, i + 1)
+      },
+    )
+    nd
   }
 
   private def readLeaf(cb: EmitCodeBuilder, n: LeafNode): SValue = {
@@ -510,12 +559,9 @@ private class ColumnarValueEmitter(leaves: IndexedSeq[Value[ColumnarLeaf]], regi
       case _: PFloat32 => primitive(cb.memoize(l.invoke[Float]("getFloat")))
       case _: PFloat64 => primitive(cb.memoize(l.invoke[Double]("getDouble")))
       case t: PCanonicalString =>
-        val bytes = cb.memoize(l.invoke[Array[Byte]]("getBinary"))
-        val addr = cb.memoize(t.binaryRepresentation.allocate(region, bytes.length()))
-        t.binaryRepresentation.store(cb, addr, bytes)
-        t.loadCheapSCode(cb, addr)
+        t.loadCheapSCode(cb, cb.memoize(l.invoke[Region, Long]("copyBinaryToRegion", region)))
       case t: PCanonicalBinary =>
-        t.constructFromByteArray(cb, region, l.invoke[Array[Byte]]("getBinary"))
+        t.loadCheapSCode(cb, cb.memoize(l.invoke[Region, Long]("copyBinaryToRegion", region)))
       case _: PCanonicalCall => new SCanonicalCallValue(cb.memoize(l.invoke[Int]("getInt")))
       case t: PPackedLocus =>
         new SPackedLocusValue(SPackedLocus(t.rg), cb.memoize(l.invoke[Long]("getLong")))
@@ -525,9 +571,117 @@ private class ColumnarValueEmitter(leaves: IndexedSeq[Value[ColumnarLeaf]], regi
           !l.invoke[Boolean]("getBoolean"),
           cb._fatal("columnar reader: an empty struct or tuple is stored as false"),
         )
-        t.constructFromFields(cb, region, FastSeq(), deepCopy = false)
+        SStackStruct.constructFromArgs(cb, region, t.virtualType.asInstanceOf[TBaseStruct])
     }
     cb += l.invoke[Int, Unit]("skip", n.repetitionLevel)
     v
+  }
+}
+
+/** Interprets a [[ColumnarReadPlan]] directly on the driver into Hail JVM annotations (`Row`s),
+  * avoiding IR compilation for small metadata tables such as `partitions.parquet`.
+  */
+private[columnar] object ColumnarRowReader {
+  def read(fs: FS, path: String, schema: Schema, pt: PStruct): IndexedSeq[Row] = {
+    val parquetSchema = ColumnarSchema.toParquet(schema)
+    val plan = ColumnarReadPlan(pt, parquetSchema, None, TableReader.uidFieldName, pt.virtualType)
+    val source = ColumnarSourceSpec(ColumnarSchema.serialize(schema), plan.leafPaths).open(fs, path)
+    try {
+      def skip(node: ReadNode): Unit =
+        node.leaves.foreach(i => source.leaf(i).skip(node.repetitionLevel))
+
+      def readNode(node: ReadNode): Any =
+        if (
+          node.optional && source.leaf(node.leaves.head).definitionLevel() < node.definitionLevel
+        ) {
+          skip(node)
+          null
+        } else {
+          readPresent(node)
+        }
+
+      def readListLength(n: ListNode): Int = {
+        val first = source.leaf(n.element.leaves.head)
+        if (first.definitionLevel() <= n.definitionLevel) {
+          skip(n)
+          0
+        } else {
+          first.countElements(n.repetitionLevel + 1)
+        }
+      }
+
+      def readPresent(node: ReadNode): Any = node match {
+        case n: LeafNode =>
+          val l = source.leaf(n.leaf)
+          val v: Any = n.pt match {
+            case _: PBoolean => l.getBoolean()
+            case _: PInt32 => l.getInt()
+            case _: PInt64 => l.getLong()
+            case _: PFloat32 => l.getFloat()
+            case _: PFloat64 => l.getDouble()
+            case _: PCanonicalString => new String(l.getBinary(), StandardCharsets.UTF_8)
+            case _: PCanonicalBinary => l.getBinary()
+            case _: PCanonicalCall => l.getInt()
+            case t: PPackedLocus =>
+              val packed = l.getLong()
+              Locus(t.rg.contigs((packed >>> 32).toInt), packed.toInt)
+            case t: PCanonicalBaseStruct =>
+              assert(t.size == 0)
+              if (!l.getBoolean())
+                fatal("columnar reader: an empty struct or tuple is stored as false")
+              Row()
+          }
+          l.skip(n.repetitionLevel)
+          v
+        case n: StructNode =>
+          val r = Row.fromSeq(n.fields.map(readNode))
+          n.structural.foreach(i => source.leaf(i).skip(n.repetitionLevel))
+          r
+        case n: IntervalNode =>
+          Interval(
+            readNode(n.start),
+            readNode(n.end),
+            readNode(n.includesStart).asInstanceOf[Boolean],
+            readNode(n.includesEnd).asInstanceOf[Boolean],
+          )
+        case n: ListNode =>
+          val len = readListLength(n)
+          val elems = ArraySeq.fill(len)(readNode(n.element))
+          n.pt.setRequired(false) match {
+            case _: PCanonicalSet => elems.toSet
+            case _: PCanonicalDict =>
+              elems.map { case Row(k, v) => k -> v }.toMap
+            case _ => elems
+          }
+        case n: NDArrayNode =>
+          val shapeLeaf = source.leaf(n.shape.element.leaves.head)
+          if (shapeLeaf.definitionLevel() < n.shape.definitionLevel)
+            fatal("columnar reader: a present ndarray has a null shape")
+          val shapeLen = readListLength(n.shape)
+          if (shapeLen != n.pt.nDims)
+            fatal(s"columnar reader: an ndarray's shape does not have ${n.pt.nDims} dimensions")
+          val shape = ArraySeq.fill(n.pt.nDims) {
+            val dim = shapeLeaf.getInt().toLong
+            shapeLeaf.skip(n.shape.element.repetitionLevel)
+            if (dim < 0L) fatal("columnar reader: an ndarray's shape has a negative dimension")
+            dim
+          }
+          val dataLen = readListLength(n.data)
+          var size = 1L
+          shape.foreach { dim =>
+            size *= dim
+            if (size > Int.MaxValue.toLong) size = Int.MaxValue.toLong + 1L
+          }
+          if (dataLen.toLong != size)
+            fatal("columnar reader: an ndarray's data does not match its shape")
+          val data = ArraySeq.fill(dataLen)(readNode(n.data.element))
+          SafeNDArray(shape, data)
+      }
+
+      val rows = ArraySeq.newBuilder[Row]
+      while (source.nextRecord())
+        rows += Row.fromSeq(plan.fields.map(f => readNode(f.get)))
+      rows.result()
+    } finally source.close()
   }
 }
