@@ -328,21 +328,21 @@ def test_missing_entries_fixture_holds_the_matrix_tables_entries():
     ]
 
 
-def test_internal_field_names_do_not_collide_with_user_fields():
-    mt = hl.utils.range_matrix_table(2, 2, n_partitions=1)
-    mt = mt.annotate_rows(__row_id=1)
-    # The Row ID field is in entry files too, so it must not collide with entry fields either.
-    mt = mt.annotate_entries(__row_id1=2, __entry_valid=True)
-    mt = mt.annotate_cols(__col_idx=3)
+@pytest.mark.parametrize(
+    'annotate, message',
+    [
+        (lambda mt: mt.annotate_rows(__row_id=1), "row field '__row_id' starts with '__'"),
+        (lambda mt: mt.annotate_cols(__col_idx=3), "column field '__col_idx' starts with '__'"),
+        (lambda mt: mt.annotate_entries(__entry_valid=True), "entry field '__entry_valid' starts with '__'"),
+        (lambda mt: mt.annotate_globals(__g=1), "global field '__g' starts with '__'"),
+    ],
+)
+def test_reserved_double_underscore_fields_are_rejected(annotate, message):
+    mt = annotate(hl.utils.range_matrix_table(2, 2, n_partitions=1))
     path = new_temp_file(extension='mt')
-    write_columnar(mt, path)
-
-    assert read_manifest(path)['internal_fields'] == {
-        'row_id': '__row_id2',
-        'col_idx': '__col_idx1',
-        'entry_valid': '__entry_valid1',
-    }
-    assert joined_entries(path) == hail_entries(mt)
+    with pytest.raises(FatalError, match=message):
+        write_columnar(mt, path)
+    assert not is_committed(path)
 
 
 def test_manifest_defines_the_reference_genomes_of_column_and_entry_fields():
