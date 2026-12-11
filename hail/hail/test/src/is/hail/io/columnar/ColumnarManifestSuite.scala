@@ -210,19 +210,18 @@ class ColumnarManifestSuite {
     assertEq(parse(jv).matrix.get.colCount, 0)
   }
 
-  @Test def testLooksUpTheMatrixInternalFieldsByTheManifestsNames(implicit ctx: ExecuteContext)
-    : Unit = {
+  @Test def testRejectsNonDefaultMatrixInternalFieldNames(implicit ctx: ExecuteContext): Unit = {
     assertRejected(
       edit(mtFixtureJson, "internal_fields", "col_idx")(Some(JString("cidx"))),
-      "column index field 'cidx'",
+      "'internal_fields.col_idx' must be '__col_idx', got 'cidx'",
     )
     assertRejected(
       edit(mtFixtureJson, "internal_fields", "entry_valid")(Some(JString("ev"))),
-      "entry validity field 'ev'",
+      "'internal_fields.entry_valid' must be '__entry_valid', got 'ev'",
     )
     assertRejected(
       edit(mtFixtureJson, "internal_fields", "row_id")(Some(JString("rid"))),
-      "row ID field 'rid'",
+      "'internal_fields.row_id' must be '__row_id', got 'rid'",
     )
   }
 
