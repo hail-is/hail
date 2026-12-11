@@ -89,8 +89,10 @@ kubectl get secrets ssl-config-batch -o json \
 
 > [!TIP]
 > `python3 devbin/regenerate-internal-certs.py` runs the steps below for you. It checks prerequisites, backs up the
-> current secrets in the cluster, regenerates and restarts with confirmations, then verifies the result. It also
-> supports `--rollback`, `--cleanup-backups`, and `--namespace <ns>` for trying it on a dev namespace first.
+> current secrets in the cluster, freezes CI merges and deploys (via `hailctl curl`, so it needs the repo venv and a
+> developer login), regenerates and restarts with confirmations, verifies the result and unfreezes CI. If anything
+> goes wrong it leaves CI frozen. It also supports `--rollback`, `--cleanup-backups`, `--namespace <ns>` for trying it
+> on a dev namespace first, and `--no-ci-freeze` for when CI itself is unreachable.
 
 The root and service certificates are valid for one year, so we recommend regenerating them every 6 months.
 
