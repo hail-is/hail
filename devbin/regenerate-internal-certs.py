@@ -410,15 +410,24 @@ def discover(cluster, ci):
     if not workloads:
         fail('No workloads mount the certificate secrets. Is this the right cluster and namespace?')
     print()
-
-    existing = cluster.backups()
-    if existing:
-        print(
-            f'Existing backups in namespace {cluster.namespace}: {", ".join(existing)}'
-            f' (remove with --cleanup-backups{cluster.flag()})'
-        )
-        print()
     return names, found, workloads
+
+
+def check_existing_backups(cluster):
+    """Refuse to start while an earlier run's backups exist: it either still needs cleaning up or went wrong."""
+    sets = cluster.backups()
+    if not sets:
+        return
+    print(f'Existing backups in namespace {cluster.namespace}...')
+    for stamp, backup_secrets in sets.items():
+        incomplete = '' if backup_set_complete(backup_secrets) else ' (incomplete)'
+        print(f'  {stamp}: {len(backup_secrets)} secret(s){incomplete}')
+    fail(
+        'An earlier run left these behind. If it went well, delete them before regenerating:\n'
+        f'  {sys.argv[0]} --cleanup-backups{cluster.flag()}\n'
+        'If it went wrong, restore the newest complete one instead:\n'
+        f'  {sys.argv[0]} --rollback{cluster.flag()}'
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -651,6 +660,7 @@ def check_health(cluster):
 
 
 def regenerate(cluster, ci):
+    check_existing_backups(cluster)
     names, found, workloads = discover(cluster, ci)
 
     print(f'Step 1/3: Back up the certificate secrets in namespace {cluster.namespace}')
