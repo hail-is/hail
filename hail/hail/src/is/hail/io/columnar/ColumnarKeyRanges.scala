@@ -197,7 +197,7 @@ case class ColumnarKeyRange(keyType: TStruct) {
           new TopLevelColumn(keyField, classOf[java.lang.Long]),
           { v =>
             val l = v.asInstanceOf[Locus]
-            Long.box(PLocus.pack(t.rg.getContigIndex(l.contig), l.position))
+            Long.box(PLocus.pack(t.rg, t.rg.getContigIndex(l.contig), l.position))
           },
         )))
       // Parquet orders strings by their UTF-8 bytes, and Hail by their UTF-16 code units. The two
