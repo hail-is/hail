@@ -90,7 +90,7 @@ package utils {
 
     // for java serialisation
     private def writeObject(out: java.io.ObjectOutputStream): Unit = {
-      force
+      force: Unit
       out.defaultWriteObject()
     }
   }
