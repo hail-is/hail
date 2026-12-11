@@ -25,15 +25,23 @@ Reminder of the setup:
 
 ## 1. Create a New Fine-Grained PAT
 
-Go to GitHub **Settings > Developer settings > Personal access tokens > Fine-grained tokens**
-(https://github.com/settings/personal-access-tokens) and create a new token.
+First, look up the credentials for the robot user that owns CI's token (`hail-ci-robot` for the
+`hail-is` deployment) and log in to GitHub as that user.
 
-Assuming this is a rotation, the token should already have been created. You can use the same token settings 
-by selecting "Regenerate token" and copying the new token. 
+Then go to GitHub **Settings > Developer settings > Personal access tokens > Fine-grained tokens**
+(https://github.com/settings/personal-access-tokens) and create a new token alongside the
+existing one, with the settings below.
 
-Otherwise, you can create a new token with the following settings.
+> [!WARNING]
+> Don't use "Regenerate token" on the existing token. Regenerating invalidates the old value
+> immediately, so CI can't talk to GitHub (statuses, merges, releases) until the new value has
+> gone through every step below. Creating a separate token keeps CI working on the old one until
+> the switch-over, and the old one is deleted in step 6.
 
 Key settings:
+- **Name**: a label for your reference only (CI only sees the token value). Names must be unique,
+  so include the year, eg `hail-ci-0-1-github-oauth-token-2027`. This is unrelated to the
+  `hail-ci-0-1-github-oauth-token` Kubernetes secret, whose name stays the same.
 - **Resource owner**: the Github organization holding the repository being managed by CI (ie "hail")
 - **Expiration**: set an appropriate expiration, eg 1 year (note the date so you know when to rotate next)
 - **Repository access and permissions**: 
@@ -43,6 +51,9 @@ Key settings:
   - Metadata: read only
   - Pull requests: read/write
   - Workflows: read/write
+- **Organization permissions**:
+  - Members: read only (lets CI see which team a review was requested from; without it GitHub
+    hides team reviewers from CI)
 
 
 ## 2. Update the Sops-Encrypted Config
@@ -100,7 +111,7 @@ Alternatively, wait for the next CI deploy to pick up the new secret.
 Once the new token is confirmed working:
 
 1. Go to GitHub **Settings > Developer settings > Personal access tokens > Fine-grained tokens**
-2. Find the old token and delete it
+2. Find the old token (eg the one named with the previous year) and delete it
 
 ## 7. Commit the Updated Sops File
 
