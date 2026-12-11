@@ -79,6 +79,7 @@ object ColumnarFileSink {
 
     override def getPath: String = path
   }
+
   def apply(file: OutputFile, arrowSchema: String): ColumnarFileSink =
     new ColumnarFileSink(file, arrowSchema)
 
