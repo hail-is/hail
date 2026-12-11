@@ -40,6 +40,7 @@ from hail.expr.expressions import (
 )
 from hail.expr.table_type import ttable
 from hail.expr.types import dtypes_from_pandas, hail_type, tarray, tset, tstruct, types_match
+from hail.ir.utils import modify_deep_field
 from hail.typecheck import (
     anyfunc,
     anytype,
@@ -3905,7 +3906,11 @@ class Table(BaseTable):
             if k is field:
                 raise ValueError("method 'explode' cannot explode a key field")
 
-        t = Table(ir.TableExplode(self._tir, root))
+        tir = self._tir
+        if isinstance(field.dtype, tset):
+            tir = ir.TableMapRows(tir, modify_deep_field(ir.Ref('row', tir.typ.row_type), root, ir.CastToArray))
+
+        t = Table(ir.TableExplode(tir, root))
         if name is not None:
             if len(root) > 1:
                 raise ValueError("'Table.explode' does not support the 'name' argument when exploding nested fields")

@@ -78,8 +78,8 @@ class IROps(val ir: IR) extends AnyVal {
       case big => bindIR(big)(f)
     }
 
-  def get(name: String): IR =
-    GetField(ir, name)
+  def get(names: String*): IR =
+    names.foldLeft(ir)(GetField(_, _))
 
   def get(idx: Int): IR =
     GetTupleElement(ir, idx)

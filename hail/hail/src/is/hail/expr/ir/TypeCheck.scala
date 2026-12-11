@@ -742,6 +742,7 @@ object TypeCheck extends Logging {
       case Tag.TableExplode =>
         val x = ir.asInstanceOf[TableExplode]
         assert(!x.child.typ.key.contains(x.path.head))
+        TypeCheck.coerce[TArray]("path", x.child.typ.rowType.queryTyped(x.path)._1): Unit
       case Tag.TableGen =>
         val x = ir.asInstanceOf[TableGen]
         TypeCheck.coerce[TStream]("contexts", x.contexts.typ): Unit
@@ -861,6 +862,12 @@ object TypeCheck extends Logging {
           case TArray(TStruct(_)) =>
           case t => fatal(s"expected entry field to be an array of structs, found $t")
         }
+      case Tag.MatrixExplodeRows =>
+        val x = ir.asInstanceOf[MatrixExplodeRows]
+        TypeCheck.coerce[TArray]("path", x.child.typ.rowType.queryTyped(x.path)._1): Unit
+      case Tag.MatrixExplodeCols =>
+        val x = ir.asInstanceOf[MatrixExplodeCols]
+        TypeCheck.coerce[TArray]("path", x.child.typ.colType.queryTyped(x.path)._1): Unit
       case Tag.MatrixAggregateColsByKey =>
         val x = ir.asInstanceOf[MatrixAggregateColsByKey]
         assert(x.child.typ.colKey.nonEmpty)
