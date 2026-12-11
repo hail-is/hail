@@ -4,7 +4,9 @@ import is.hail.annotations.Region
 import is.hail.asm4s._
 import is.hail.backend.ExecuteContext
 import is.hail.collection.FastSeq
-import is.hail.expr.ir.{EmitCode, EmitCodeBuilder, EmitValue, IEmitCode}
+import is.hail.expr.ir.{
+  EmitClassBuilder, EmitCode, EmitCodeBuilder, EmitMethodBuilder, EmitValue, IEmitCode, ParamType,
+}
 import is.hail.expr.ir.defs.PartitionWriter
 import is.hail.expr.ir.orderings.CodeOrdering
 import is.hail.expr.ir.streams.StreamProducer
@@ -12,43 +14,26 @@ import is.hail.io.fs.FS
 import is.hail.types.{BaseTypeWithRequiredness, RIterable, RStruct, TypeWithRequiredness}
 import is.hail.types.physical._
 import is.hail.types.physical.stypes.{EmitType, SType, SValue}
-import is.hail.types.physical.stypes.concrete.SJavaString
-import is.hail.types.physical.stypes.interfaces.SBaseStructValue
+import is.hail.types.physical.stypes.concrete.{
+  SBinaryPointer, SBinaryPointerValue, SJavaString, SStringPointer, SStringPointerValue,
+}
+import is.hail.types.physical.stypes.interfaces.{SBaseStructValue, SBinary, SString}
 import is.hail.types.physical.stypes.primitives.{SBooleanValue, SInt64Value}
 import is.hail.types.virtual._
 
-object ColumnarPartitionWriter {
-
-  /** The low bits of a Row ID, which hold the row's position within its row partition. The bits
-    * above them, up to the sign bit, hold the row partition index (spec section 4.2).
-    */
-  val RowIdPositionBits: Int = 40
-
-  val MaxRowsPerPartition: Long = 1L << RowIdPositionBits
-
-  val MaxPartitions: Int = 1 << (63 - RowIdPositionBits)
-}
-
 /** Writes a stream of structs to one Parquet data file of the columnar format.
   *
-  * The file holds the fields of `schema`, preceded by a Row ID field named `rowIdField` if given.
-  * Row IDs are `(partitionIndex << RowIdPositionBits) | position`.
-  *
-  * The context is `{path, partitionIndex}`, where `path` is relative to `root`. The result is the
-  * file's path, its row count, and the first and last values of the `key` fields, which are missing
-  * for an empty file. `distinct` is whether no two consecutive rows share a key; it is false when
-  * `key` is empty.
+  * The file holds the fields of `schema`. The context is `{root, path}`, where `path` is relative
+  * to `root`. The result is the file's relative path, its row count, and the first and last values
+  * of the `key` fields, which are missing for an empty file. `distinct` is whether no two
+  * consecutive rows share a key; it is false when `key` is empty.
   */
 case class ColumnarPartitionWriter(
-  root: String,
   schema: PStruct,
   key: IndexedSeq[String],
-  rowIdField: Option[String],
 ) extends PartitionWriter {
-  import ColumnarPartitionWriter._
 
-  lazy val arrowSchema: String =
-    ColumnarSchema.serialize(ColumnarSchema.fileSchema(schema, rowIdField))
+  lazy val arrowSchema: String = ColumnarSchema.serialize(ColumnarSchema.fileSchema(schema))
 
   private lazy val keyType: TStruct = schema.virtualType.typeAfterSelectNames(key)
 
@@ -64,7 +49,7 @@ case class ColumnarPartitionWriter(
     "lastKey" -> keyPType,
   )
 
-  override def ctxType: Type = TStruct("path" -> TString, "partitionIndex" -> TInt32)
+  override def ctxType: Type = TStruct("root" -> TString, "path" -> TString)
 
   override def returnType: Type = resultPType.virtualType
 
@@ -93,15 +78,14 @@ case class ColumnarPartitionWriter(
   ): IEmitCode =
     context.toI(cb).map(cb) { ctxValue =>
       val ctx = ctxValue.asBaseStruct
+      val root = cb.memoize(ctx.loadField(cb, "root").getOrAssert(cb).asString.loadString(cb))
       val relPath = cb.memoize(ctx.loadField(cb, "path").getOrAssert(cb).asString.loadString(cb))
-      val partitionIndex =
-        cb.memoize(ctx.loadField(cb, "partitionIndex").getOrAssert(cb).asInt.value)
       val sink = cb.memoize(
         cb.emb.getObject(ColumnarFileSpec(arrowSchema))
           .invoke[FS, String, ColumnarFileSink](
             "open",
             cb.emb.getFS,
-            const(s"$root/").concat(relPath),
+            root.concat(const("/")).concat(relPath),
           )
       )
 
@@ -114,25 +98,10 @@ case class ColumnarPartitionWriter(
         val row = stream.element.toI(cb)
           .getOrFatal(cb, "columnar writer: a row is missing")
           .asBaseStruct
-        cb.if_(
-          count >= MaxRowsPerPartition,
-          cb._fatal(s"columnar writer: a row partition has more than 2^$RowIdPositionBits rows"),
-        )
 
         cb += sink.invoke[Unit]("startRecord")
-        val offset = rowIdField match {
-          case Some(name) =>
-            field(cb, sink, name, 0) {
-              cb += sink.invoke[Long, Unit](
-                "addLong",
-                (partitionIndex.toL << RowIdPositionBits) | count,
-              )
-            }
-            1
-          case None => 0
-        }
         schema.fields.foreach { f =>
-          writeField(cb, sink, f.name, f.index + offset, f.typ, row.loadField(cb, f.name), f.name)
+          writeField(cb, sink, f.name, f.index, f.typ, row.loadField(cb, f.name))
         }
         cb += sink.invoke[Unit]("endRecord")
 
@@ -185,13 +154,12 @@ case class ColumnarPartitionWriter(
     index: Int,
     t: PType,
     value: IEmitCode,
-    path: String,
   ): Unit =
     value.consume(
       cb,
       if (t.required)
-        cb._fatal(s"columnar writer: required field '$path' is missing"),
-      v => field(cb, sink, name, index)(writeValue(cb, sink, t, v, path)),
+        cb._fatal(s"columnar writer: required field '$name' is missing"),
+      v => field(cb, sink, name, index)(writeValue(cb, sink, t, v)),
     )
 
   private def writeValue(
@@ -199,7 +167,6 @@ case class ColumnarPartitionWriter(
     sink: Value[ColumnarFileSink],
     t: PType,
     v: SValue,
-    path: String,
   ): Unit =
     t match {
       case _: PBoolean => cb += sink.invoke[Boolean, Unit]("addBoolean", v.asBoolean.value)
@@ -207,50 +174,74 @@ case class ColumnarPartitionWriter(
       case _: PInt64 => cb += sink.invoke[Long, Unit]("addLong", v.asLong.value)
       case _: PFloat32 => cb += sink.invoke[Float, Unit]("addFloat", v.asFloat.value)
       case _: PFloat64 => cb += sink.invoke[Double, Unit]("addDouble", v.asDouble.value)
-      case _: PString =>
-        cb += sink.invoke[Array[Byte], Unit]("addBinary", v.asString.toBytes(cb).loadBytes(cb))
-      case _: PBinary =>
-        cb += sink.invoke[Array[Byte], Unit]("addBinary", v.asBinary.loadBytes(cb))
-      case t: PArray =>
-        val a = v.asIndexable
-        val elementPath = s"$path[]"
-        group(cb, sink) {
-          cb.if_(
-            a.loadLength > 0,
-            field(cb, sink, "list", 0) {
-              a.forEachDefinedOrMissing(cb)(
-                { (cb, _) =>
-                  if (t.elementType.required)
-                    cb._fatal(s"columnar writer: required field '$elementPath' is missing")
-                  group(cb, sink)(())
-                },
-                { (cb, _, element) =>
-                  group(cb, sink) {
-                    field(cb, sink, "element", 0) {
-                      writeValue(cb, sink, t.elementType, element, elementPath)
-                    }
-                  }
+      case _: PString | _: PBinary =>
+        v.st match {
+          case SBinaryPointer(_) =>
+            val bin = v.asInstanceOf[SBinaryPointerValue]
+            cb += sink.invoke[Long, Int, Unit]("addBinary", bin.bytesAddress(), bin.loadLength(cb))
+          case SStringPointer(_) =>
+            val bin = v.asInstanceOf[SStringPointerValue].binaryRepr
+            cb += sink.invoke[Long, Int, Unit]("addBinary", bin.bytesAddress(), bin.loadLength(cb))
+          case _: SBinary =>
+            cb += sink.invoke[Array[Byte], Unit]("addBinary", v.asBinary.loadBytes(cb))
+          case _: SString =>
+            cb += sink.invoke[Array[Byte], Unit]("addBinary", v.asString.toBytes(cb).loadBytes(cb))
+        }
+      case _: PArray | _: PStruct =>
+        val mb = writeCompoundMethod(cb.emb.ecb, t, v.st)
+        cb.invokeVoid(mb, cb.this_, sink, v)
+    }
+
+  private def writeCompoundMethod(
+    ecb: EmitClassBuilder[_],
+    t: PType,
+    st: SType,
+  ): EmitMethodBuilder[_] = {
+    val normT = t.setRequired(false)
+    ecb.getOrGenEmitMethod(
+      s"columnar_write_${st.asIdent}",
+      ("columnar_write", normT, st),
+      FastSeq[ParamType](classInfo[ColumnarFileSink], st.paramType),
+      UnitInfo,
+    ) { mb =>
+      mb.voidWithBuilder { cb =>
+        val sink = mb.getCodeParam[ColumnarFileSink](1)
+        val v = mb.getSCodeParam(2)
+        normT match {
+          case t: PArray =>
+            val a = v.asIndexable
+            group(cb, sink) {
+              cb.if_(
+                a.loadLength > 0,
+                field(cb, sink, "list", 0) {
+                  a.forEachDefinedOrMissing(cb)(
+                    (cb, _) =>
+                      if (t.elementType.required)
+                        cb._fatal("columnar writer: required array element is missing")
+                      else
+                        group(cb, sink)(()),
+                    { (cb, _, element) =>
+                      group(cb, sink) {
+                        field(cb, sink, "element", 0) {
+                          writeValue(cb, sink, t.elementType, element)
+                        }
+                      }
+                    },
+                  )
                 },
               )
-            },
-          )
+            }
+          case t: PStruct =>
+            val s = v.asBaseStruct
+            group(cb, sink) {
+              t.fields.foreach { f =>
+                writeField(cb, sink, f.name, f.index, f.typ, s.loadField(cb, f.name))
+              }
+            }
         }
-      case t: PStruct =>
-        val s = v.asBaseStruct
-        group(cb, sink) {
-          t.fields.foreach { f =>
-            writeField(
-              cb,
-              sink,
-              f.name,
-              f.index,
-              f.typ,
-              s.loadField(cb, f.name),
-              s"$path.${f.name}",
-            )
-          }
-        }
+      }
     }
+  }
 }
 
 /** Tracks a partition's first and last keys, and whether two consecutive rows share a key. */

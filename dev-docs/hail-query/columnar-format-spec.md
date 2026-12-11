@@ -251,10 +251,14 @@ Field rules:
   future sparse layout and MUST be rejected by `0.x` readers.
 - **`container`**: `"parquet"`. This is the only value defined in `0.x`.
 - **`internal_fields`**: the names of the fields this spec adds (sections 4.2 to
-  4.4). A writer chooses each name and MUST ensure it doesn't collide with a user
-  field in the same file. The default is the name shown above, with a numeric
-  suffix appended until it is unique. Readers MUST look these names up here and
-  MUST NOT assume the defaults.
+  4.4). Top-level user field names starting with `__` are reserved for internal
+  fields across every component (`rows`, `cols`, `entries`, and `globals`);
+  writers MUST reject any top-level user field whose name starts with `__`.
+  Fields nested inside a user struct are not affected and MAY start with `__`.
+  In version `0.1`, the internal field names are fixed to `"__row_id"`,
+  `"__col_idx"` and `"__entry_valid"` as shown above, and `internal_fields`
+  records the roles of the internal fields present in the dataset. Readers MUST
+  reject a manifest whose `internal_fields` values differ from these names.
 - **`reference_genomes`**: full definitions of every non-builtin reference genome
   used by any locus or interval-of-locus field (section 3.1). Builtin genomes
   (`GRCh37`, `GRCh38`, `GRCm38`, `CanFam3`) MUST NOT be listed.
@@ -326,8 +330,11 @@ value encoding as the data. Both are `null` for partitions with `row_count = 0`.
   *j*, `end` of *i* is strictly less than `start` of *j*.
 
 Because of the last invariant, all rows that share a key are in one row partition,
-so a heavily repeated key can make one partition arbitrarily large. A writer may
-have to repartition its input to satisfy these invariants.
+so a heavily repeated key can make one partition arbitrarily large, and a writer
+may have to repartition its input to satisfy these invariants. In exchange,
+full-key joins, aggregations and deduplication stay partition-local without
+cross-partition boundary merging, and readers can prune partitions with plain
+inclusive `(start, end)` bounds.
 
 #### 4.1.2 Columns file table
 
@@ -396,7 +403,9 @@ schema `entries.schema` (section 3). Let *n* be the column block's `col_count`
    has exactly *n* elements. The elements are nullable.
 
 A reader recovers the type of each entry field from the element type of its
-list.
+list. Storing each entry field as its own list (rather than a single
+`list<struct<...>>`) keeps field projection independent of whether the
+container supports columnar projection inside lists.
 
 The element at list position *j* belongs to column `col_start + j`.
 
@@ -588,7 +597,7 @@ the differences listed in section 7.2.5:
 - the directory layout, file naming and commit protocol (sections 2 and 2.1);
 - the manifest root for `"kind": "table"` (section 3), including the base64 IPC
   schemas, `distinctly_keyed`, a `null` `globals.file` for empty globals, and
-  collision-free internal field names;
+  reserved `__`-prefixed internal field names;
 - the rows file table (section 4.1.1). Partitioners that aren't strict for the
   table key are strictified before the write, so the key invariants hold;
 - row files with Row IDs (section 4.2), and the globals file (section 4.5);

@@ -30,7 +30,16 @@ object TableColumnarWriter {
   val PartitionsFile: String = "partitions.parquet"
   val GlobalsFile: String = "globals.parquet"
   val RowsDirectory: String = "rows"
-  val DefaultRowIdField: String = "__row_id"
+  val RowIdField: String = "__row_id"
+
+  /** The low bits of a Row ID, which hold the row's position within its row partition. The bits
+    * above them, up to the sign bit, hold the row partition index (spec section 4.2).
+    */
+  val RowIdPositionBits: Int = 40
+
+  val MaxRowsPerPartition: Long = 1L << RowIdPositionBits
+
+  val MaxPartitions: Int = 1 << (63 - RowIdPositionBits)
 
   /** A field of the partitions table: its type, and its value given one row file's write result
     * (see [[ColumnarPartitionWriter]]) and its partition index.
@@ -90,14 +99,17 @@ case class TableColumnarWriter(path: String, overwrite: Boolean = false) extends
     val (ts, bounds) =
       if (key.isEmpty) (stage, FastSeq())
       else (stage.strictify(ctx, key.length - 1), boundFields(rowPType, key))
-    if (ts.numPartitions > ColumnarPartitionWriter.MaxPartitions)
+    if (ts.numPartitions > MaxPartitions)
       fatal(
-        s"columnar writer: at most ${ColumnarPartitionWriter.MaxPartitions} row partitions are " +
+        s"columnar writer: at most $MaxPartitions row partitions are " +
           s"supported, found ${ts.numPartitions}"
       )
 
-    val rowIdField = ColumnarSchema.internalFieldName(DefaultRowIdField, ts.rowType.fieldNames)
-    val rowWriter = ColumnarPartitionWriter(path, rowPType, key, Some(rowIdField))
+    val rowFilePType = PCanonicalStruct(
+      rowPType.required,
+      (RowIdField -> PInt64(true)) +: rowPType.fields.map(f => f.name -> f.typ): _*
+    )
+    val rowWriter = ColumnarPartitionWriter(rowFilePType, key)
 
     val partitionsFields =
       (PartitionsField("partition_index", PInt32(true), (_, idx) => idx) +: bounds) ++ FastSeq(
@@ -114,10 +126,8 @@ case class TableColumnarWriter(path: String, overwrite: Boolean = false) extends
         ),
       )
     val partitionsWriter = ColumnarPartitionWriter(
-      path,
       PCanonicalStruct(true, partitionsFields.map(f => f.name -> f.typ): _*),
       FastSeq(),
-      None,
     )
 
     def partitionsTable(parts: IR): IR =
@@ -129,16 +139,20 @@ case class TableColumnarWriter(path: String, overwrite: Boolean = false) extends
 
     val globalsWriter =
       if (globalPType.size == 0) None
-      else Some(ColumnarPartitionWriter(path, globalPType, FastSeq(), None))
+      else Some(ColumnarPartitionWriter(globalPType, FastSeq()))
 
-    def fileContext(relPath: IR, partitionIndex: IR): IR =
-      MakeStruct(FastSeq("path" -> relPath, "partitionIndex" -> partitionIndex))
+    def fileContext(relPath: IR): IR =
+      MakeStruct(FastSeq("root" -> Str(path), "path" -> relPath))
 
     val d = digitsNeeded(ts.numPartitions)
     val writeContexts = Literal(
-      TArray(TStruct("prefix" -> TString, "index" -> TInt32)),
-      ArraySeq.tabulate(ts.numPartitions)(i => Row(s"$RowsDirectory/${partFile(d, i)}-", i)),
+      TArray(TStruct("prefix" -> TString, "baseRowId" -> TInt64)),
+      ArraySeq.tabulate(ts.numPartitions)(i =>
+        Row(s"$RowsDirectory/${partFile(d, i)}-", i.toLong << RowIdPositionBits)
+      ),
     )
+
+    val rowFileFieldOrder = Some(RowIdField +: ts.rowType.fieldNames)
 
     val job = ts.mapContexts { oldCtx =>
       zip2(oldCtx, ToStream(writeContexts), ArrayZipBehavior.AssertSameLength) { (ctx, w) =>
@@ -147,11 +161,26 @@ case class TableColumnarWriter(path: String, overwrite: Boolean = false) extends
     }(GetField(_, "oldCtx")).mapCollectWithContextsAndGlobals("table_columnar_writer") {
       (rows, ctxRef) =>
         bindIR(GetField(ctxRef, "writeCtx")) { w =>
-          WritePartition(
-            rows,
-            fileContext(GetField(w, "prefix") + UUID4() + Str(".parquet"), GetField(w, "index")),
-            rowWriter,
-          )
+          bindIR(GetField(w, "baseRowId")) { baseRowId =>
+            val rowsWithId =
+              zip2(rows, StreamIota(I64(0L), I64(1L)), ArrayZipBehavior.TakeMinLength) {
+                (row, pos) =>
+                  val rowId = If(
+                    pos >= I64(MaxRowsPerPartition),
+                    Die(
+                      s"columnar writer: a row partition has more than 2^$RowIdPositionBits rows",
+                      TInt64,
+                    ),
+                    ApplyBinaryPrimOp(BitOr(), baseRowId, pos),
+                  )
+                  InsertFields(row, FastSeq(RowIdField -> rowId), rowFileFieldOrder)
+              }
+            WritePartition(
+              rowsWithId,
+              fileContext(GetField(w, "prefix") + UUID4() + Str(".parquet")),
+              rowWriter,
+            )
+          }
         }
     } { (parts, globals) =>
       // An unkeyed table is never distinctly keyed, as in the native format.
@@ -162,14 +191,14 @@ case class TableColumnarWriter(path: String, overwrite: Boolean = false) extends
         FastSeq(
           "partitions" -> WritePartition(
             partitionsTable(parts),
-            fileContext(Str(PartitionsFile), I32(0)),
+            fileContext(Str(PartitionsFile)),
             partitionsWriter,
           ),
           "distinctlyKeyed" -> distinctlyKeyed,
         ) ++ globalsWriter.map { w =>
           "globals" -> WritePartition(
             MakeStream(FastSeq[IR](globals), TStream(globals.typ)),
-            fileContext(Str(GlobalsFile), I32(0)),
+            fileContext(Str(GlobalsFile)),
             w,
           )
         }
@@ -179,9 +208,8 @@ case class TableColumnarWriter(path: String, overwrite: Boolean = false) extends
     val manifest = ColumnarTableManifest(
       rowsSchema = rowWriter.arrowSchema,
       key = key,
-      globalsSchema = ColumnarSchema.serialize(ColumnarSchema.fileSchema(globalPType, None)),
+      globalsSchema = ColumnarSchema.serialize(ColumnarSchema.fileSchema(globalPType)),
       hasGlobalsFile = globalsWriter.isDefined,
-      rowIdField = rowIdField,
     )
     WriteMetadata(job, ColumnarTableCommit(path, overwrite, manifest, job.typ))
   }
@@ -193,7 +221,6 @@ case class ColumnarTableManifest(
   key: IndexedSeq[String],
   globalsSchema: String,
   hasGlobalsFile: Boolean,
-  rowIdField: String,
 ) {
   import TableColumnarWriter._
 
@@ -215,7 +242,7 @@ case class ColumnarTableManifest(
         "file" -> (if (hasGlobalsFile) fileRef(GlobalsFile) else JNull),
       ),
       "partitions" -> fileRef(PartitionsFile),
-      "internal_fields" -> JObject("row_id" -> JString(rowIdField)),
+      "internal_fields" -> JObject("row_id" -> JString(RowIdField)),
       "reference_genomes" -> JArray(Nil),
     )
 

@@ -1,5 +1,6 @@
 package is.hail.io.columnar
 
+import is.hail.annotations.Region
 import is.hail.io.fs.FS
 
 import scala.jdk.CollectionConverters._
@@ -26,7 +27,7 @@ import org.apache.parquet.schema.MessageType
   * Arrow schemas aren't serializable, so this carries the encoded form to workers.
   */
 case class ColumnarFileSpec(arrowSchema: String) {
-  def open(fs: FS, path: String): ColumnarFileSink = new ColumnarFileSink(fs, path, arrowSchema)
+  def open(fs: FS, path: String): ColumnarFileSink = ColumnarFileSink.open(fs, path, arrowSchema)
 }
 
 object ColumnarFileSink {
@@ -39,14 +40,20 @@ object ColumnarFileSink {
       ))
     )
 
-  private class HailOutputFile(fs: FS, path: String) extends OutputFile {
+  /* HotSpot rejects byte arrays larger than Int.MaxValue - 2 (JDK SOFT_MAX_ARRAY_LENGTH is
+   * Int.MaxValue - 8). */
+  private val MaxBinaryBufSize: Int = Int.MaxValue - 8
+
+  private[columnar] class OutputStreamFile(
+    openStream: () => OutputStream,
+    path: String = null,
+  ) extends OutputFile {
     override def create(blockSizeHint: Long): PositionOutputStream =
       createOrOverwrite(blockSizeHint)
 
     override def createOrOverwrite(blockSizeHint: Long): PositionOutputStream =
       new PositionOutputStream {
-        private[this] val out: OutputStream =
-          new BufferedOutputStream(fs.createNoCompression(path), 1 << 20)
+        private[this] val out: OutputStream = openStream()
 
         private[this] var pos: Long = 0
 
@@ -73,7 +80,7 @@ object ColumnarFileSink {
   /** Hands parquet-java's record consumer to [[ColumnarFileSink]], which emits each record itself.
     * parquet-java replaces the consumer whenever it starts a new row group.
     */
-  private class ConsumerWriteSupport(schema: MessageType, arrowSchema: String)
+  private[columnar] class ConsumerWriteSupport(schema: MessageType, arrowSchema: String)
       extends WriteSupport[AnyRef] {
     var consumer: RecordConsumer = _
 
@@ -98,6 +105,29 @@ object ColumnarFileSink {
 
     override def getWriteSupport(conf: ParquetConfiguration): WriteSupport[AnyRef] = support
   }
+
+  def apply(file: OutputFile, arrowSchema: String): ColumnarFileSink = {
+    val support = new ConsumerWriteSupport(
+      ColumnarSchema.toParquet(decodeSchema(arrowSchema)),
+      arrowSchema,
+    )
+    val writer = new Builder(file, support)
+      .withConf(new PlainParquetConfiguration())
+      .withWriteMode(ParquetFileWriter.Mode.OVERWRITE)
+      .withCompressionCodec(CompressionCodecName.ZSTD)
+      .withStatisticsEnabled(true)
+      .build()
+    new ColumnarFileSink(writer, support)
+  }
+
+  def open(fs: FS, path: String, arrowSchema: String): ColumnarFileSink =
+    apply(
+      new OutputStreamFile(
+        () => new BufferedOutputStream(fs.createNoCompression(path), 1 << 20),
+        path,
+      ),
+      arrowSchema,
+    )
 }
 
 /** Writes one Parquet data file of the columnar format, one record at a time.
@@ -107,21 +137,11 @@ object ColumnarFileSink {
   * `endRecord`. The footer carries the Arrow schema under `ARROW:schema`. Statistics and the page
   * index are written for every leaf, and pages are zstd-compressed.
   */
-final class ColumnarFileSink(fs: FS, path: String, arrowSchema: String) {
-  import ColumnarFileSink._
-
-  private[this] val support = new ConsumerWriteSupport(
-    ColumnarSchema.toParquet(decodeSchema(arrowSchema)),
-    arrowSchema,
-  )
-
-  private[this] val writer: ParquetWriter[AnyRef] =
-    new Builder(new HailOutputFile(fs, path), support)
-      .withConf(new PlainParquetConfiguration())
-      .withWriteMode(ParquetFileWriter.Mode.OVERWRITE)
-      .withCompressionCodec(CompressionCodecName.ZSTD)
-      .withStatisticsEnabled(true)
-      .build()
+final class ColumnarFileSink private[columnar] (
+  private[this] val writer: ParquetWriter[AnyRef],
+  private[this] val support: ColumnarFileSink.ConsumerWriteSupport,
+) {
+  private[this] var binaryBuf: Array[Byte] = new Array[Byte](256)
 
   private[this] def consumer: RecordConsumer = support.consumer
 
@@ -150,6 +170,16 @@ final class ColumnarFileSink(fs: FS, path: String, arrowSchema: String) {
   def addFloat(v: Float): Unit = consumer.addFloat(v)
 
   def addDouble(v: Double): Unit = consumer.addDouble(v)
+
+  def addBinary(addr: Long, len: Int): Unit = {
+    if (len > binaryBuf.length) {
+      val doubled = (binaryBuf.length.toLong << 1).min(ColumnarFileSink.MaxBinaryBufSize.toLong)
+      binaryBuf = new Array[Byte](math.max(doubled, len.toLong).toInt)
+    }
+    if (len > 0)
+      Region.loadBytes(addr, binaryBuf, 0L, len.toLong)
+    consumer.addBinary(Binary.fromReusedByteArray(binaryBuf, 0, len))
+  }
 
   def addBinary(v: Array[Byte]): Unit = consumer.addBinary(Binary.fromConstantByteArray(v))
 
