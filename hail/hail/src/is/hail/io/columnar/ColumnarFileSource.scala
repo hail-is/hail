@@ -1,5 +1,6 @@
 package is.hail.io.columnar
 
+import is.hail.annotations.Region
 import is.hail.io.fs.{FS, SeekableDataInputStream}
 import is.hail.utils.fatal
 
@@ -98,9 +99,15 @@ final class ColumnarFileSource(fs: FS, path: String, spec: ColumnarSourceSpec) {
     catch { case _: Exception => null }
 
   private[this] val leaves: Array[ColumnarLeaf] =
-    descriptors.map(d =>
-      new ColumnarLeaf(d.getMaxDefinitionLevel, d.getPrimitiveType.getPrimitiveTypeName)
-    ).toArray
+    descriptors.map { d =>
+      if (d.getMaxRepetitionLevel == 0)
+        new DirectLeaf()
+      else
+        new BufferedLeaf(d.getMaxDefinitionLevel, d.getPrimitiveType.getPrimitiveTypeName)
+    }.toArray
+
+  private[this] val bufferedLeaves: Array[BufferedLeaf] =
+    leaves.collect { case b: BufferedLeaf => b }
 
   // parquet-java's readNextRowGroup skips row groups with no rows, so they are left out here too.
   private[this] val rowGroupSizes: Array[Long] =
@@ -111,7 +118,7 @@ final class ColumnarFileSource(fs: FS, path: String, spec: ColumnarSourceSpec) {
 
   def leaf(i: Int): ColumnarLeaf = leaves(i)
 
-  /** Buffers the next record of every leaf. False at the end of the file. */
+  /** Advances to the next record, buffering any repeated leaves. False at the end of the file. */
   def nextRecord(): Boolean = {
     while (recordsLeft == 0) {
       if (nextRowGroup == rowGroupSizes.length) return false
@@ -129,7 +136,11 @@ final class ColumnarFileSource(fs: FS, path: String, spec: ColumnarSourceSpec) {
         }
       }
     }
-    leaves.foreach(_.fill())
+    var i = 0
+    while (i < bufferedLeaves.length) {
+      bufferedLeaves(i).fill()
+      i += 1
+    }
     recordsLeft -= 1
     true
   }
@@ -137,30 +148,118 @@ final class ColumnarFileSource(fs: FS, path: String, spec: ColumnarSourceSpec) {
   def close(): Unit = reader.close()
 }
 
-/** One record of a leaf column: its (repetition level, definition level, value) triples, and a
-  * cursor over them. A value is only defined where the definition level is the maximum.
+/** Cursor over a leaf column for the current record.
+  *
+  * Unrepeated leaves (`maxRepetitionLevel == 0`) read straight from Parquet's [[ColumnReader]];
+  * repeated leaves buffer one record's triples so `countElements` can look ahead for list lengths.
+  */
+sealed abstract class ColumnarLeaf {
+  private[columnar] def reset(column: ColumnReader, values: Long): Unit
+
+  /** The definition level at the cursor. */
+  def definitionLevel(): Int
+
+  def getBoolean(): Boolean
+
+  def getInt(): Int
+
+  def getLong(): Long
+
+  def getFloat(): Float
+
+  def getDouble(): Double
+
+  def getBinary(): Array[Byte]
+
+  /** Copies the current binary/string value directly into `region` as a canonical Hail binary
+    * (4-byte length prefix followed by the bytes) and returns its address.
+    */
+  def copyBinaryToRegion(region: Region): Long
+
+  /** Moves the cursor past one value of a node at repetition level `repetitionLevel`: the triple at
+    * the cursor and every following one that repeats a node nested inside it.
+    */
+  def skip(repetitionLevel: Int): Unit
+
+  /** The number of elements of the non-empty list starting at the cursor, whose elements have
+    * repetition level `repetitionLevel`.
+    */
+  def countElements(repetitionLevel: Int): Int
+}
+
+/** Unbuffered leaf for columns with `maxRepetitionLevel == 0` (exactly one triple per record). */
+final private[columnar] class DirectLeaf extends ColumnarLeaf {
+  private[this] var column: ColumnReader = _
+
+  override private[columnar] def reset(column: ColumnReader, values: Long): Unit =
+    this.column = column
+
+  override def definitionLevel(): Int = column.getCurrentDefinitionLevel
+
+  override def getBoolean(): Boolean = column.getBoolean
+
+  override def getInt(): Int = column.getInteger
+
+  override def getLong(): Long = column.getLong
+
+  override def getFloat(): Float = column.getFloat
+
+  override def getDouble(): Double = column.getDouble
+
+  override def getBinary(): Array[Byte] = column.getBinary.getBytes
+
+  override def copyBinaryToRegion(region: Region): Long = {
+    val bin = column.getBinary
+    val len = bin.length()
+    val addr = region.allocate(4L, 4L + len.toLong)
+    Region.storeInt(addr, len)
+    if (len > 0) {
+      val bb = bin.toByteBuffer
+      if (bb.hasArray)
+        Region.storeBytes(
+          addr + 4L,
+          bb.array(),
+          (bb.arrayOffset() + bb.position()).toLong,
+          len.toLong,
+        )
+      else {
+        val arr = new Array[Byte](len)
+        bb.get(arr)
+        Region.storeBytes(addr + 4L, arr, 0L, len.toLong)
+      }
+    }
+    addr
+  }
+
+  override def skip(repetitionLevel: Int): Unit = column.consume()
+
+  override def countElements(repetitionLevel: Int): Int =
+    throw new UnsupportedOperationException("countElements on unrepeated leaf")
+}
+
+/** Buffered leaf for repeated columns (`maxRepetitionLevel > 0`).
   *
   * Primitive values are held as longs: integers and booleans by value, floats and doubles by their
-  * bits.
+  * bits. Binary/string payloads for the current record are packed into a single grow-only byte
+  * array, with `(offset << 32) | len` stored in `values`.
   */
-final class ColumnarLeaf(maxDefinitionLevel: Int, typeName: PrimitiveTypeName) {
+final private[columnar] class BufferedLeaf(maxDefinitionLevel: Int, typeName: PrimitiveTypeName)
+    extends ColumnarLeaf {
   private[this] var column: ColumnReader = _
   private[this] var columnValuesLeft: Long = 0
 
   private[this] var reps: Array[Int] = new Array[Int](8)
   private[this] var defs: Array[Int] = new Array[Int](8)
+  private[this] var values: Array[Long] = new Array[Long](8)
 
-  private[this] var values: Array[Long] =
-    if (typeName == PrimitiveTypeName.BINARY) null else new Array[Long](8)
+  private[this] var binData: Array[Byte] =
+    if (typeName == PrimitiveTypeName.BINARY) new Array[Byte](256) else null
 
-  private[this] var binaries: Array[Array[Byte]] =
-    if (typeName == PrimitiveTypeName.BINARY) new Array[Array[Byte]](8) else null
-
+  private[this] var binSize: Int = 0
   private[this] var size: Int = 0
   private[this] var pos: Int = 0
 
-  /** Starts reading `column`, a row group's column chunk holding `values` triples. */
-  private[columnar] def reset(column: ColumnReader, values: Long): Unit = {
+  override private[columnar] def reset(column: ColumnReader, values: Long): Unit = {
     this.column = column
     columnValuesLeft = values
   }
@@ -169,16 +268,11 @@ final class ColumnarLeaf(maxDefinitionLevel: Int, typeName: PrimitiveTypeName) {
     val n = reps.length * 2
     reps = java.util.Arrays.copyOf(reps, n)
     defs = java.util.Arrays.copyOf(defs, n)
-    if (values != null) values = java.util.Arrays.copyOf(values, n)
-    if (binaries != null) binaries = java.util.Arrays.copyOf(binaries, n)
+    values = java.util.Arrays.copyOf(values, n)
   }
 
   private[columnar] def fill(): Unit = {
-    // Drop the previous record's values, so that slots this record leaves unset hold no stale ones.
-    if (binaries != null) {
-      var i = 0
-      while (i < size) { binaries(i) = null; i += 1 }
-    }
+    binSize = 0
     size = 0
     pos = 0
     do {
@@ -194,7 +288,25 @@ final class ColumnarLeaf(maxDefinitionLevel: Int, typeName: PrimitiveTypeName) {
           values(size) = java.lang.Float.floatToRawIntBits(column.getFloat).toLong
         case PrimitiveTypeName.DOUBLE =>
           values(size) = java.lang.Double.doubleToRawLongBits(column.getDouble)
-        case PrimitiveTypeName.BINARY => binaries(size) = column.getBinary.getBytes
+        case PrimitiveTypeName.BINARY =>
+          val bin = column.getBinary
+          val len = bin.length()
+          val needed = binSize.toLong + len.toLong
+          if (needed > ColumnarFileSink.MaxBinaryBufSize.toLong)
+            fatal(s"columnar reader: repeated binary values in one record exceed maximum size")
+          if (needed > binData.length.toLong) {
+            val doubled = (binData.length.toLong << 1).min(ColumnarFileSink.MaxBinaryBufSize.toLong)
+            binData = java.util.Arrays.copyOf(binData, math.max(doubled, needed).toInt)
+          }
+          if (len > 0) {
+            val bb = bin.toByteBuffer
+            if (bb.hasArray)
+              System.arraycopy(bb.array(), bb.arrayOffset() + bb.position(), binData, binSize, len)
+            else
+              bb.get(binData, binSize, len)
+          }
+          values(size) = (binSize.toLong << 32) | (len.toLong & 0xffffffffL)
+          binSize += len
         case t => fatal(s"columnar reader: unsupported Parquet type $t")
       }
       size += 1
@@ -203,33 +315,41 @@ final class ColumnarLeaf(maxDefinitionLevel: Int, typeName: PrimitiveTypeName) {
     } while (columnValuesLeft > 0 && column.getCurrentRepetitionLevel != 0)
   }
 
-  /** The definition level at the cursor. */
-  def definitionLevel(): Int = defs(pos)
+  override def definitionLevel(): Int = defs(pos)
 
-  def getBoolean(): Boolean = values(pos) != 0
+  override def getBoolean(): Boolean = values(pos) != 0
 
-  def getInt(): Int = values(pos).toInt
+  override def getInt(): Int = values(pos).toInt
 
-  def getLong(): Long = values(pos)
+  override def getLong(): Long = values(pos)
 
-  def getFloat(): Float = java.lang.Float.intBitsToFloat(values(pos).toInt)
+  override def getFloat(): Float = java.lang.Float.intBitsToFloat(values(pos).toInt)
 
-  def getDouble(): Double = java.lang.Double.longBitsToDouble(values(pos))
+  override def getDouble(): Double = java.lang.Double.longBitsToDouble(values(pos))
 
-  def getBinary(): Array[Byte] = binaries(pos)
+  override def getBinary(): Array[Byte] = {
+    val packed = values(pos)
+    val off = (packed >>> 32).toInt
+    val len = packed.toInt
+    java.util.Arrays.copyOfRange(binData, off, off + len)
+  }
 
-  /** Moves the cursor past one value of a node at repetition level `repetitionLevel`: the triple at
-    * the cursor and every following one that repeats a node nested inside it.
-    */
-  def skip(repetitionLevel: Int): Unit = {
+  override def copyBinaryToRegion(region: Region): Long = {
+    val packed = values(pos)
+    val off = (packed >>> 32).toInt
+    val len = packed.toInt
+    val addr = region.allocate(4L, 4L + len.toLong)
+    Region.storeInt(addr, len)
+    if (len > 0) Region.storeBytes(addr + 4L, binData, off.toLong, len.toLong)
+    addr
+  }
+
+  override def skip(repetitionLevel: Int): Unit = {
     pos += 1
     while (pos < size && reps(pos) > repetitionLevel) pos += 1
   }
 
-  /** The number of elements of the non-empty list starting at the cursor, whose elements have
-    * repetition level `repetitionLevel`.
-    */
-  def countElements(repetitionLevel: Int): Int = {
+  override def countElements(repetitionLevel: Int): Int = {
     var n = 1
     var i = pos + 1
     while (i < size && reps(i) >= repetitionLevel) {

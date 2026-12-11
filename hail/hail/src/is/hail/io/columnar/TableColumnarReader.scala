@@ -89,13 +89,44 @@ object TableColumnarReader {
   def apply(fs: FS, references: ReferenceGenomeEnv, path: String): TableColumnarReader = {
     val manifest = ColumnarManifest.read(fs, path)
     val rgs = references.withReferences(manifest.referenceGenomes)
+    val parts = readPartitions(fs, path, manifest, rgs).filter(_.rowCount > 0)
     new TableColumnarReader(
       path,
       manifest,
       ArrowSchemaConversion.fromArrowSchema(manifest.rowsSchema, rgs),
       ArrowSchemaConversion.fromArrowSchema(manifest.globalsSchema, rgs),
-      rgs,
+      parts,
     )
+  }
+
+  private def readPartitions(
+    fs: FS,
+    path: String,
+    manifest: ColumnarManifest,
+    references: ReferenceGenomeEnv,
+  ): IndexedSeq[ColumnarPartition] = {
+    val filePath = s"$path/${manifest.partitionsFile}"
+    val schema = ColumnarFileSource.readArrowSchema(fs, filePath)
+    ColumnarPartitionsTable.checkSchema(schema, manifest.rowsSchema, manifest.key)
+    val pt = ArrowSchemaConversion.fromArrowSchema(schema, references)
+    val t = pt.virtualType
+    val rows = ColumnarRowReader.read(fs, filePath, schema, pt)
+    val keyed = manifest.key.nonEmpty
+    rows.zipWithIndex.map { case (r, i) =>
+      def field[T](name: String): T = r.getAs[T](t.fieldIdx(name))
+      if (field[Int]("partition_index") != i)
+        fatal(s"columnar reader: partitions table row $i has partition_index " +
+          s"${field[Int]("partition_index")}")
+      val Row(rowFile: String, container: String) = field[Row]("row_file"): @unchecked
+      if (container != TableColumnarWriter.Container)
+        fatal(s"columnar reader: row file of partition $i has unsupported container '$container'")
+      ColumnarPartition(
+        rowFile,
+        field[Long]("row_count"),
+        if (keyed) field[Row]("start") else null,
+        if (keyed) field[Row]("end") else null,
+      )
+    }
   }
 
   def fromJValue(fs: FS, references: ReferenceGenomeEnv, jv: JValue): TableColumnarReader = {
@@ -114,7 +145,7 @@ class TableColumnarReader private (
   manifest: ColumnarManifest,
   rowFilePType: PStruct,
   globalsPType: PStruct,
-  references: ReferenceGenomeEnv,
+  parts: IndexedSeq[ColumnarPartition],
 ) extends TableReaderWithExtraUID {
 
   private val rowsReader = ColumnarPartitionReader(
@@ -141,7 +172,7 @@ class TableColumnarReader private (
 
   override def pathsUsed: Seq[String] = FastSeq(path)
 
-  override def partitionCounts: Option[IndexedSeq[Long]] = None
+  override def partitionCounts: Option[IndexedSeq[Long]] = Some(parts.map(_.rowCount))
 
   override def isDistinctlyKeyed: Boolean = manifest.distinctlyKeyed
 
@@ -176,34 +207,6 @@ class TableColumnarReader private (
 
   override def toString: String = s"TableColumnarReader($path)"
 
-  /** The partitions table, read on the driver. Its schema isn't in the manifest, so it is taken
-    * from the file's footer.
-    */
-  private def partitions(ctx: ExecuteContext): IndexedSeq[ColumnarPartition] = {
-    val file = manifest.partitionsFile
-    val schema = ColumnarFileSource.readArrowSchema(ctx.fs, absolute(file))
-    ColumnarPartitionsTable.checkSchema(schema, manifest.rowsSchema, manifest.key)
-    val pt = ArrowSchemaConversion.fromArrowSchema(schema, references)
-    val t = pt.virtualType
-    val rows = CompileAndEvaluate[IndexedSeq[Row]](ctx, readWholeFile(file, schema, pt, t))
-    val keyed = manifest.key.nonEmpty
-    rows.zipWithIndex.map { case (r, i) =>
-      def field[T](name: String): T = r.getAs[T](t.fieldIdx(name))
-      if (field[Int]("partition_index") != i)
-        fatal(s"columnar reader: partitions table row $i has partition_index " +
-          s"${field[Int]("partition_index")}")
-      val Row(rowFile: String, container: String) = field[Row]("row_file"): @unchecked
-      if (container != TableColumnarWriter.Container)
-        fatal(s"columnar reader: row file of partition $i has unsupported container '$container'")
-      ColumnarPartition(
-        rowFile,
-        field[Long]("row_count"),
-        if (keyed) field[Row]("start") else null,
-        if (keyed) field[Row]("end") else null,
-      )
-    }
-  }
-
   override def lowerGlobals(ctx: ExecuteContext, requestedGlobalsType: TStruct): IR =
     manifest.globalsFile match {
       case None => MakeStruct(FastSeq())
@@ -212,7 +215,6 @@ class TableColumnarReader private (
     }
 
   override def lower(ctx: ExecuteContext, requestedType: TableType): TableStage = {
-    val parts = partitions(ctx).filter(_.rowCount > 0)
     val partitioner =
       if (manifest.key.isEmpty) RVDPartitioner.unkeyed(parts.length)
       else

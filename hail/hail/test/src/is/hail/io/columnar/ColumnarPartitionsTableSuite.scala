@@ -106,6 +106,7 @@ class ColumnarPartitionsTableSuite {
 
   @Test def testKeyedPartitionerComesFromTheBounds(implicit ctx: ExecuteContext): Unit = {
     val reader = TableColumnarReader(ctx.fs, ctx.references, fixture("keyed"))
+    assertEq(reader.partitionCounts, Some(FastSeq(3L, 3L)))
     val stage = reader.lower(ctx, reader.fullType)
     assertEq(stage.partitioner.kType, TStruct("idx" -> TInt32))
     assertEq(
@@ -121,6 +122,7 @@ class ColumnarPartitionsTableSuite {
 
   @Test def testUnkeyedPartitionerHasOnePartitionPerRowFile(implicit ctx: ExecuteContext): Unit = {
     val reader = TableColumnarReader(ctx.fs, ctx.references, fixture("unkeyed"))
+    assertEq(reader.partitionCounts, Some(FastSeq(3L, 3L)))
     val stage = reader.lower(ctx, reader.fullType)
     assertEq(stage.partitioner.kType, TStruct.empty)
     assertEq(stage.numPartitions, 2)
