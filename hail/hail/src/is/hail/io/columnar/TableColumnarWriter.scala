@@ -12,6 +12,7 @@ import is.hail.types.RTable
 import is.hail.types.physical._
 import is.hail.types.virtual._
 import is.hail.utils._
+import is.hail.variant.ReferenceGenome
 
 import scala.collection.immutable.ArraySeq
 
@@ -210,6 +211,7 @@ case class TableColumnarWriter(path: String, overwrite: Boolean = false) extends
       key = key,
       globalsSchema = ColumnarSchema.serialize(ColumnarSchema.fileSchema(globalPType)),
       hasGlobalsFile = globalsWriter.isDefined,
+      referenceGenomes = ColumnarSchema.nonBuiltinReferenceGenomes(ts.rowType, ts.globalType),
     )
     WriteMetadata(job, ColumnarTableCommit(path, overwrite, manifest, job.typ))
   }
@@ -221,6 +223,7 @@ case class ColumnarTableManifest(
   key: IndexedSeq[String],
   globalsSchema: String,
   hasGlobalsFile: Boolean,
+  referenceGenomes: IndexedSeq[ReferenceGenome],
 ) {
   import TableColumnarWriter._
 
@@ -243,7 +246,7 @@ case class ColumnarTableManifest(
       ),
       "partitions" -> fileRef(PartitionsFile),
       "internal_fields" -> JObject("row_id" -> JString(RowIdField)),
-      "reference_genomes" -> JArray(Nil),
+      "reference_genomes" -> JArray(referenceGenomes.map(_.toJSON).toList),
     )
 
   def write(fs: FS, path: String, distinctlyKeyed: Boolean): Unit =

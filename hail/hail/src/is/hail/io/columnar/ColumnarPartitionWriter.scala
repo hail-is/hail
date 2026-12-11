@@ -12,12 +12,15 @@ import is.hail.expr.ir.orderings.CodeOrdering
 import is.hail.expr.ir.streams.StreamProducer
 import is.hail.io.fs.FS
 import is.hail.types.{BaseTypeWithRequiredness, RIterable, RStruct, TypeWithRequiredness}
+import is.hail.types.arrow.ArrowSchemaConversion
 import is.hail.types.physical._
 import is.hail.types.physical.stypes.{EmitType, SType, SValue}
 import is.hail.types.physical.stypes.concrete.{
   SBinaryPointer, SBinaryPointerValue, SJavaString, SStringPointer, SStringPointerValue,
 }
-import is.hail.types.physical.stypes.interfaces.{SBaseStructValue, SBinary, SString}
+import is.hail.types.physical.stypes.interfaces.{
+  SBaseStructValue, SBinary, SIndexableValue, SIntervalValue, SNDArray, SNDArrayValue, SString,
+}
 import is.hail.types.physical.stypes.primitives.{SBooleanValue, SInt64Value}
 import is.hail.types.virtual._
 
@@ -159,14 +162,181 @@ case class ColumnarPartitionWriter(
       cb,
       if (t.required)
         cb._fatal(s"columnar writer: required field '$name' is missing"),
-      v => field(cb, sink, name, index)(writeValue(cb, sink, t, v)),
+      v => field(cb, sink, name, index)(writeValue(cb, sink, t, v, const(name))),
     )
+
+  private def repeated(
+    cb: EmitCodeBuilder,
+    sink: Value[ColumnarFileSink],
+    name: String,
+    nonEmpty: Code[Boolean],
+  )(
+    body: => Unit
+  ): Unit =
+    group(cb, sink) {
+      // A repeated field with no values must not be started at all.
+      cb.if_(nonEmpty, field(cb, sink, name, 0)(body))
+    }
+
+  private def list(
+    cb: EmitCodeBuilder,
+    sink: Value[ColumnarFileSink],
+    nonEmpty: Code[Boolean],
+  )(
+    body: => Unit
+  ): Unit =
+    repeated(cb, sink, ColumnarSchema.ParquetListName, nonEmpty)(body)
+
+  private def listElement(cb: EmitCodeBuilder, sink: Value[ColumnarFileSink])(body: => Unit): Unit =
+    group(cb, sink)(field(cb, sink, ArrowSchemaConversion.ElementFieldName, 0)(body))
+
+  private def writeList(
+    cb: EmitCodeBuilder,
+    sink: Value[ColumnarFileSink],
+    elementType: PType,
+    a: SIndexableValue,
+  ): Unit =
+    list(cb, sink, a.loadLength > 0) {
+      a.forEachDefinedOrMissing(cb)(
+        (cb, _) =>
+          if (elementType.required)
+            cb._fatal("columnar writer: required array element is missing")
+          else
+            group(cb, sink)(()),
+        (cb, _, element) =>
+          listElement(cb, sink)(
+            writeValue(
+              cb,
+              sink,
+              elementType,
+              element,
+              const(ArrowSchemaConversion.ElementFieldName),
+            )
+          ),
+      )
+    }
+
+  private def writeDict(
+    cb: EmitCodeBuilder,
+    sink: Value[ColumnarFileSink],
+    t: PDict,
+    d: SIndexableValue,
+    name: Value[String],
+  ): Unit = {
+    val (keyName, valueName) =
+      (ArrowSchemaConversion.KeyFieldName, ArrowSchemaConversion.ValueFieldName)
+    repeated(cb, sink, ColumnarSchema.ParquetMapEntriesName, d.loadLength > 0) {
+      d.forEachDefined(cb) { (cb, _, entry) =>
+        val kv = entry.asBaseStruct
+        group(cb, sink) {
+          kv.loadField(cb, 0).consume(
+            cb,
+            cb._fatal(
+              const("columnar writer: field '")
+                .concat(name)
+                .concat(const(
+                  "' has a missing dict key, which can't be stored. " +
+                    "Filter the missing dict key out before writing."
+                ))
+            ),
+            key =>
+              field(cb, sink, keyName, 0) {
+                writeValue(cb, sink, t.keyType, key, const(keyName))
+              },
+          )
+          writeField(cb, sink, valueName, 1, t.valueType, kv.loadField(cb, 1))
+        }
+      }
+    }
+  }
+
+  private def writeInterval(
+    cb: EmitCodeBuilder,
+    sink: Value[ColumnarFileSink],
+    t: PInterval,
+    i: SIntervalValue,
+  ): Unit = {
+    val IndexedSeq(start, end, includesStart, includesEnd) =
+      ArrowSchemaConversion.IntervalFieldNames
+    group(cb, sink) {
+      writeField(cb, sink, start, 0, t.pointType, i.loadStart(cb))
+      writeField(cb, sink, end, 1, t.pointType, i.loadEnd(cb))
+      field(cb, sink, includesStart, 2) {
+        cb += sink.invoke[Boolean, Unit]("addBoolean", i.includesStart)
+      }
+      field(cb, sink, includesEnd, 3) {
+        cb += sink.invoke[Boolean, Unit]("addBoolean", i.includesEnd)
+      }
+    }
+  }
+
+  private def writeNDArray(
+    cb: EmitCodeBuilder,
+    sink: Value[ColumnarFileSink],
+    t: PNDArray,
+    nd: SNDArrayValue,
+    name: Value[String],
+  ): Unit = {
+    val shape = nd.shapes
+    val IndexedSeq(dataName, shapeName) = ArrowSchemaConversion.TensorFieldNames
+    shape.foreach { dim =>
+      cb.if_(
+        dim > Int.MaxValue.toLong,
+        cb._fatal(
+          const("columnar writer: an ndarray in field '")
+            .concat(name)
+            .concat(const(s"' has a dimension longer than ${Int.MaxValue}, which can't be stored"))
+        ),
+      )
+    }
+    group(cb, sink) {
+      field(cb, sink, dataName, 0) {
+        list(cb, sink, SNDArray.numElements(shape) > 0L) {
+          SNDArray.forEachIndexRowMajor(cb, shape, "columnar_writer_ndarray") { (cb, idx) =>
+            listElement(cb, sink) {
+              writeValue(
+                cb,
+                sink,
+                t.elementType,
+                nd.loadElement(idx, cb),
+                const(ArrowSchemaConversion.ElementFieldName),
+              )
+            }
+          }
+        }
+      }
+      field(cb, sink, shapeName, 1) {
+        list(cb, sink, const(t.nDims > 0)) {
+          shape.foreach { dim =>
+            listElement(cb, sink)(cb += sink.invoke[Int, Unit]("addInt", dim.toI))
+          }
+        }
+      }
+    }
+  }
+
+  private def writeStruct(
+    cb: EmitCodeBuilder,
+    sink: Value[ColumnarFileSink],
+    t: PBaseStruct,
+    s: SBaseStructValue,
+  ): Unit =
+    group(cb, sink) {
+      t.fields.foreach { f =>
+        val fieldVal = t match {
+          case _: PStruct => s.loadField(cb, f.name)
+          case _: PTuple => s.loadField(cb, f.index)
+        }
+        writeField(cb, sink, f.name, f.index, f.typ, fieldVal)
+      }
+    }
 
   private def writeValue(
     cb: EmitCodeBuilder,
     sink: Value[ColumnarFileSink],
     t: PType,
     v: SValue,
+    name: Value[String],
   ): Unit =
     t match {
       case _: PBoolean => cb += sink.invoke[Boolean, Unit]("addBoolean", v.asBoolean.value)
@@ -187,9 +357,13 @@ case class ColumnarPartitionWriter(
           case _: SString =>
             cb += sink.invoke[Array[Byte], Unit]("addBinary", v.asString.toBytes(cb).loadBytes(cb))
         }
-      case _: PArray | _: PStruct =>
+      case _: PCall => cb += sink.invoke[Int, Unit]("addInt", v.asCall.canonicalCall(cb))
+      case _: PLocus => cb += sink.invoke[Long, Unit]("addLong", v.asLocus.packed(cb))
+      // Parquet can't store a group with no fields (spec section 5.5).
+      case t: PBaseStruct if t.size == 0 => cb += sink.invoke[Boolean, Unit]("addBoolean", true)
+      case _: PInterval | _: PNDArray | _: PDict | _: PContainer | _: PBaseStruct =>
         val mb = writeCompoundMethod(cb.emb.ecb, t, v.st)
-        cb.invokeVoid(mb, cb.this_, sink, v)
+        cb.invokeVoid(mb, cb.this_, sink, name, v)
     }
 
   private def writeCompoundMethod(
@@ -201,43 +375,20 @@ case class ColumnarPartitionWriter(
     ecb.getOrGenEmitMethod(
       s"columnar_write_${st.asIdent}",
       ("columnar_write", normT, st),
-      FastSeq[ParamType](classInfo[ColumnarFileSink], st.paramType),
+      FastSeq[ParamType](classInfo[ColumnarFileSink], classInfo[String], st.paramType),
       UnitInfo,
     ) { mb =>
       mb.voidWithBuilder { cb =>
         val sink = mb.getCodeParam[ColumnarFileSink](1)
-        val v = mb.getSCodeParam(2)
+        val name = mb.getCodeParam[String](2)
+        val v = mb.getSCodeParam(3)
         normT match {
-          case t: PArray =>
-            val a = v.asIndexable
-            group(cb, sink) {
-              cb.if_(
-                a.loadLength > 0,
-                field(cb, sink, "list", 0) {
-                  a.forEachDefinedOrMissing(cb)(
-                    (cb, _) =>
-                      if (t.elementType.required)
-                        cb._fatal("columnar writer: required array element is missing")
-                      else
-                        group(cb, sink)(()),
-                    { (cb, _, element) =>
-                      group(cb, sink) {
-                        field(cb, sink, "element", 0) {
-                          writeValue(cb, sink, t.elementType, element)
-                        }
-                      }
-                    },
-                  )
-                },
-              )
-            }
-          case t: PStruct =>
-            val s = v.asBaseStruct
-            group(cb, sink) {
-              t.fields.foreach { f =>
-                writeField(cb, sink, f.name, f.index, f.typ, s.loadField(cb, f.name))
-              }
-            }
+          case t: PInterval => writeInterval(cb, sink, t, v.asInterval)
+          case t: PNDArray => writeNDArray(cb, sink, t, v.asNDArray, name)
+          case t: PDict => writeDict(cb, sink, t, v.asIndexable, name)
+          // An array or set; a dict is matched above.
+          case t: PContainer => writeList(cb, sink, t.elementType, v.asIndexable)
+          case t: PBaseStruct => writeStruct(cb, sink, t, v.asBaseStruct)
         }
       }
     }
