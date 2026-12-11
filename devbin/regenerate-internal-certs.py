@@ -47,6 +47,7 @@ ROOT_DAYS = 365
 REFRESH_EVERY_DAYS = 182
 BACKUP_LABEL = 'hail.is/tls-backup'
 BACKUP_OF_ANNOTATION = 'hail.is/tls-backup-of'
+BACKUP_SET_SIZE_ANNOTATION = 'hail.is/tls-backup-set-size'
 HEALTHCHECK_SERVICES = ('auth', 'batch', 'ci')
 HEALTHCHECK_ATTEMPTS = 6
 HEALTHCHECK_RETRY_DELAY_SECS = 10
@@ -233,6 +234,12 @@ class Cluster:
         for s in json.loads(out)['items']:
             sets.setdefault(s['metadata']['labels'][BACKUP_LABEL], []).append(s)
         return dict(sorted(sets.items(), reverse=True))
+
+
+def backup_set_complete(backup_secrets):
+    """False for a set whose backup failed partway, so restoring it would mix old and new certificates."""
+    sizes = {s['metadata'].get('annotations', {}).get(BACKUP_SET_SIZE_ANNOTATION) for s in backup_secrets}
+    return sizes == {str(len(backup_secrets))}
 
 
 def principals():
@@ -426,7 +433,7 @@ def backup(cluster, found):
             'metadata': {
                 'name': f'{name}-backup-{stamp}',
                 'labels': {BACKUP_LABEL: stamp},
-                'annotations': {BACKUP_OF_ANNOTATION: name},
+                'annotations': {BACKUP_OF_ANNOTATION: name, BACKUP_SET_SIZE_ANNOTATION: str(len(found))},
             },
             'data': secret['data'],
         }
@@ -691,9 +698,14 @@ def rollback(cluster, ci, stamp):
     sets = cluster.backups()
     if not sets:
         fail('No backups found.')
-    stamp = stamp or next(iter(sets))
+    complete = [st for st, secrets in sets.items() if backup_set_complete(secrets)]
+    if not complete:
+        fail(f'No complete backups found. Incomplete: {", ".join(sets)}')
+    stamp = stamp or complete[0]
     if stamp not in sets:
-        fail(f'No backup {stamp}. Available: {", ".join(sets)}')
+        fail(f'No backup {stamp}. Available: {", ".join(complete)}')
+    if stamp not in complete:
+        fail(f'Backup {stamp} is incomplete (its backup failed partway). Available: {", ".join(complete)}')
     backup_secrets = sets[stamp]
 
     names = managed_secret_names(cluster.namespace)
@@ -760,7 +772,8 @@ def cleanup_backups(cluster):
         print('No backups found.')
         return
     for stamp, backup_secrets in sets.items():
-        print(f'  {stamp}: {len(backup_secrets)} secret(s)')
+        incomplete = '' if backup_set_complete(backup_secrets) else ' (incomplete)'
+        print(f'  {stamp}: {len(backup_secrets)} secret(s){incomplete}')
     print()
     confirm(f'  Delete all {len(sets)} backup set(s)?')
 

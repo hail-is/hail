@@ -92,7 +92,9 @@ kubectl get secrets ssl-config-batch -o json \
 > current secrets in the cluster, freezes CI merges and deploys (via `hailctl curl`, so it needs the repo venv and a
 > developer login), regenerates and restarts with confirmations, verifies the result and unfreezes CI. If anything
 > goes wrong it leaves CI frozen. It also supports `--rollback`, `--cleanup-backups`, `--namespace <ns>` for trying it
-> on a dev namespace first, and `--no-ci-freeze` for when CI itself is unreachable.
+> on a dev namespace first, and `--no-ci-freeze` for when CI itself is unreachable. In a dev namespace it only checks
+> the secrets and that the restarts rolled out, not the public healthchecks, so check the services yourself before
+> treating a dev run as a success.
 
 The root and service certificates are valid for one year, so we recommend regenerating them every 6 months.
 
