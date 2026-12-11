@@ -340,16 +340,42 @@ def test_a_failed_write_is_not_committed():
     assert not is_committed(path)
 
 
-def test_row_id_field_name_does_not_collide_with_row_fields():
-    ht = hl.utils.range_table(3, n_partitions=1)
-    ht = ht.annotate(__row_id=ht.idx * 10, __row_id1=ht.idx * 100)
+@pytest.mark.parametrize(
+    'annotate, message',
+    [
+        (lambda ht: ht.annotate(__row_id=ht.idx), "row field '__row_id' starts with '__'"),
+        (lambda ht: ht.annotate(__custom=ht.idx), "row field '__custom' starts with '__'"),
+        (lambda ht: ht.annotate_globals(__g=1), "global field '__g' starts with '__'"),
+    ],
+)
+def test_reserved_double_underscore_fields_are_rejected(annotate, message):
+    path = new_temp_file(extension='ht')
+    with pytest.raises(FatalError, match=message):
+        write_columnar(annotate(hl.utils.range_table(3, n_partitions=1)), path)
+    assert not is_committed(path)
+
+
+def test_repeated_nested_types_and_large_strings():
+    ht = hl.utils.range_table(4, n_partitions=2)
+    ht = ht.annotate(
+        s1=hl.struct(a=ht.idx, b=hl.str(ht.idx) * 400),
+        s2=hl.if_else(ht.idx % 2 == 0, hl.struct(a=ht.idx + 1, b=''), hl.missing('struct{a: int32, b: str}')),
+        a1=[ht.idx, ht.idx + 1],
+        a2=hl.if_else(ht.idx == 0, hl.empty_array('int32'), [ht.idx * 2]),
+    )
     path = new_temp_file(extension='ht')
     write_columnar(ht, path)
 
-    assert read_manifest(path)['internal_fields'] == {'row_id': '__row_id2'}
-    ((_, file),) = row_files(path)
-    assert file.read().to_pylist() == [
-        {'__row_id2': i, 'idx': i, '__row_id': i * 10, '__row_id1': i * 100} for i in range(3)
+    rows = [{k: v for k, v in r.items() if k != '__row_id'} for _, f in row_files(path) for r in f.read().to_pylist()]
+    assert rows == [
+        {
+            'idx': i,
+            's1': {'a': i, 'b': str(i) * 400},
+            's2': {'a': i + 1, 'b': ''} if i % 2 == 0 else None,
+            'a1': [i, i + 1],
+            'a2': [] if i == 0 else [i * 2],
+        }
+        for i in range(4)
     ]
 
 

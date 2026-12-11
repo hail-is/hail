@@ -26,9 +26,13 @@ object ColumnarSchema {
   /** The Arrow field metadata key holding a field's Parquet field ID. */
   val FieldIdKey: String = "PARQUET:field_id"
 
-  /** Fails unless every field of `t`, at any depth, has a type the columnar writer supports yet.
-    * The top-level struct may be empty; a nested struct may not, until the writer implements the
-    * `hail.empty_struct` encoding (spec section 5.5).
+  /** Prefix reserved for internal fields across all components (spec section 3). */
+  val ReservedFieldPrefix: String = "__"
+
+  /** Fails unless every field of `t`, at any depth, has a type the columnar writer supports yet,
+    * and no top-level field uses the reserved [[ReservedFieldPrefix]]. The top-level struct may be
+    * empty; a nested struct may not, until the writer implements the `hail.empty_struct` encoding
+    * (spec section 5.5).
     */
   def checkSupported(what: String, t: TStruct): Unit = {
     def check(path: String, t: Type): Unit = t match {
@@ -43,29 +47,19 @@ object ColumnarSchema {
       case t =>
         fatal(s"$what field '$path' has type $t, which the columnar writer doesn't support yet")
     }
-    t.fields.foreach(f => check(f.name, f.typ))
-  }
-
-  /** `default`, or `default` with the smallest numeric suffix that doesn't collide with `taken`. */
-  def internalFieldName(default: String, taken: Iterable[String]): String = {
-    val names = taken.toSet
-    Iterator.from(0).map(i => if (i == 0) default else s"$default$i").find(!names(_)).get
-  }
-
-  /** The Arrow schema of a data file holding the fields of `t`, preceded by a non-null `int64` row
-    * ID field named `rowIdField` if given, with field IDs assigned.
-    */
-  def fileSchema(t: PStruct, rowIdField: Option[String]): Schema = {
-    val rowId = rowIdField.map { name =>
-      new Field(
-        name,
-        new FieldType(false, new ArrowType.Int(64, true), null),
-        FastSeq.empty[Field].asJava,
-      )
+    t.fields.foreach { f =>
+      if (f.name.startsWith(ReservedFieldPrefix))
+        fatal(
+          s"$what field '${f.name}' starts with '$ReservedFieldPrefix', which is reserved for " +
+            s"internal fields in the columnar format"
+        )
+      check(f.name, f.typ)
     }
-    val fields = ArrowSchemaConversion.toArrowSchema(t).getFields.asScala
-    withFieldIds(new Schema((rowId ++ fields).asJava))
   }
+
+  /** The Arrow schema of a data file holding the fields of `t`, with field IDs assigned. */
+  def fileSchema(t: PStruct): Schema =
+    withFieldIds(ArrowSchemaConversion.toArrowSchema(t))
 
   /** Assigns field IDs depth-first (pre-order) from 1 to every field except a map's entries field,
     * recording each as [[FieldIdKey]] metadata. Existing field metadata is kept.
