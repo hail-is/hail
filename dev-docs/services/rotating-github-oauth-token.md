@@ -112,9 +112,19 @@ kubectl rollout restart deployment/ci
 
 Alternatively, wait for the next CI deploy to pick up the new secret.
 
-## 5. Verify
+## 5. Open a PR with the Updated Sops File, and Verify
 
-- Check that CI can post status checks on a test PR
+If you updated a sops-encrypted config file, commit it and open a PR:
+
+```sh
+git add infra/gcp-broad/hail-is/ci_config.enc.json
+git commit -m '[ci] rotate github oauth token'
+```
+
+Use this PR to verify the new token:
+
+- Check that CI posts its status checks on the PR
+- Once it's approved, CI merging it confirms the token can merge
 - If close to a release, verify the release flow can create GitHub releases (the token
   is used in `build.yaml` for release jobs via `/hail-ci-0-1-github-oauth-token/oauth-token`)
 
@@ -124,15 +134,6 @@ Once the new token is confirmed working:
 
 1. Go to GitHub **Settings > Developer settings > Personal access tokens > Fine-grained tokens**
 2. Find the old token (eg the one named with the previous year) and delete it
-
-## 7. Commit the Updated Sops File
-
-If you updated a sops-encrypted config file, commit and merge the change:
-
-```sh
-git add infra/gcp-broad/hail-is/ci_config.enc.json
-git commit -m '[ci] rotate github oauth token'
-```
 
 ## Where the Token Is Used
 
