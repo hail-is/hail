@@ -202,6 +202,14 @@ class Cluster:
     def __init__(self, namespace):
         self.namespace = namespace
 
+    def q(self, name):
+        """Qualify a resource name with the namespace, for display."""
+        return f'{self.namespace}/{name}'
+
+    def flag(self):
+        """The --namespace flag to rerun this script against the same namespace."""
+        return '' if self.namespace == 'default' else f' --namespace {self.namespace}'
+
     def kubectl(self, *args, input=None):  # pylint: disable=redefined-builtin
         return run(['kubectl', '--namespace', self.namespace, *args], input=input)
 
@@ -355,21 +363,23 @@ def show_certificates(cluster, names):
     except RuntimeError as e:
         fail(f'Could not read the certificate secrets: {e}')
     if ROOT_SECRET in found:
-        print(f'  {ROOT_SECRET:<36} {describe_expiry(secret_file(found[ROOT_SECRET], "hail-root-cert.pem"))}')
+        print(
+            f'  {cluster.q(ROOT_SECRET):<48} {describe_expiry(secret_file(found[ROOT_SECRET], "hail-root-cert.pem"))}'
+        )
     else:
-        print(f'  {ROOT_SECRET:<36} MISSING')
+        print(f'  {cluster.q(ROOT_SECRET):<48} MISSING')
     for name in names:
         if name == ROOT_SECRET:
             continue
         principal = name.removeprefix('ssl-config-')
         if name not in found:
-            print(f'  {name:<36} MISSING')
+            print(f'  {cluster.q(name):<48} MISSING')
             continue
         cert_key = f'{principal}-cert.pem'
         if cert_key not in found[name]['data']:
-            print(f'  {name:<36} (no {cert_key})')
+            print(f'  {cluster.q(name):<48} (no {cert_key})')
             continue
-        print(f'  {name:<36} {describe_expiry(secret_file(found[name], cert_key))}')
+        print(f'  {cluster.q(name):<48} {describe_expiry(secret_file(found[name], cert_key))}')
     return found
 
 
@@ -379,12 +389,12 @@ def discover(cluster, ci):
         ci.check()
         print()
 
-    print('Current certificates...')
+    print(f'Current certificates in namespace {cluster.namespace}...')
     names = managed_secret_names(cluster.namespace)
     found = show_certificates(cluster, names)
     print()
 
-    print('Workloads that mount them...')
+    print(f'Workloads in namespace {cluster.namespace} that mount them...')
     workloads = []
 
     def find():
@@ -396,14 +406,17 @@ def discover(cluster, ci):
     except RuntimeError as e:
         fail(f'Could not list workloads: {e}')
     for w in workloads:
-        print(f'  {w}')
+        print(f'  {cluster.q(w)}')
     if not workloads:
         fail('No workloads mount the certificate secrets. Is this the right cluster and namespace?')
     print()
 
     existing = cluster.backups()
     if existing:
-        print(f'Existing backups: {", ".join(existing)} (remove with --cleanup-backups)')
+        print(
+            f'Existing backups in namespace {cluster.namespace}: {", ".join(existing)}'
+            f' (remove with --cleanup-backups{cluster.flag()})'
+        )
         print()
     return names, found, workloads
 
@@ -439,9 +452,9 @@ def backup(cluster, found):
         }
 
         try:
-            spin(f'  {name}', partial(create_backup, cluster, manifest))
+            spin(f'  {cluster.q(name)}', partial(create_backup, cluster, manifest))
         except RuntimeError as e:
-            fail(f'Backing up {name} failed: {e}\nNothing has been changed except the backups made so far.')
+            fail(f'Backing up {cluster.q(name)} failed: {e}\nNothing has been changed except the backups made so far.')
     return stamp
 
 
@@ -510,20 +523,20 @@ def generate_and_apply(cluster, workdir):
     except RuntimeError as e:
         fail(f'Generating the root failed: {e}\nNothing in the cluster has changed.')
     try:
-        spin(f'  applying {ROOT_SECRET}', apply_root)
+        spin(f'  applying {cluster.q(ROOT_SECRET)}', apply_root)
     except RuntimeError as e:
-        fail(f'Applying the root failed: {e}\nRun with --rollback to be safe.')
+        fail(f'Applying the root failed: {e}\nRun with --rollback{cluster.flag()} to be safe.')
     try:
-        spin('  signing service certificates', create_certs)
+        spin(f'  signing service certificates in {cluster.namespace}', create_certs)
     except RuntimeError as e:
-        fail(f'create_certs.py failed: {e}\nSome secrets may be new and some old: run with --rollback.')
+        fail(f'create_certs.py failed: {e}\nSome secrets may be new and some old: run with --rollback{cluster.flag()}.')
     return root_cert.read_text()
 
 
 def restart(cluster, workloads):
     def restart_all():
         cluster.kubectl('rollout', 'restart', *workloads)
-        return f'{len(workloads)} workloads'
+        return f'{len(workloads)} workloads in {cluster.namespace}'
 
     def wait(w):
         cluster.kubectl('rollout', 'status', w, '--timeout=10m')
@@ -537,12 +550,12 @@ def restart(cluster, workloads):
     failed = []
     for w in workloads:
         try:
-            spin(f'  {w}', lambda w=w: wait(w))
+            spin(f'  {cluster.q(w)}', lambda w=w: wait(w))
         except RuntimeError as e:
             print(f'    {e}')
             failed.append(w)
     if failed:
-        print(f'  Not ready: {", ".join(failed)}. Check: kubectl -n {cluster.namespace} get pods')
+        print(f'  Not ready: {", ".join(cluster.q(w) for w in failed)}. Check: kubectl -n {cluster.namespace} get pods')
     return not failed
 
 
@@ -553,22 +566,22 @@ def verify_secrets(cluster, names, root_pem, workdir):
     found = cluster.get_secrets(names)
     problems = []
     if ROOT_SECRET not in found or secret_file(found[ROOT_SECRET], 'hail-root-cert.pem') != root_pem:
-        problems.append(f'{ROOT_SECRET}: not the expected root')
+        problems.append(f'{cluster.q(ROOT_SECRET)}: not the expected root')
     for name in names:
         if name == ROOT_SECRET:
             continue
         principal = name.removeprefix('ssl-config-')
         if name not in found:
-            problems.append(f'{name}: missing')
+            problems.append(f'{cluster.q(name)}: missing')
             continue
         data = found[name]['data']
         for trust in ('incoming', 'outgoing'):
             key = f'{principal}-{trust}.pem'
             if key not in data or base64.b64decode(data[key]).decode() != root_pem:
-                problems.append(f'{name}: {key} is not the expected root')
+                problems.append(f'{cluster.q(name)}: {key} is not the expected root')
         cert_key = f'{principal}-cert.pem'
         if cert_key not in data:
-            problems.append(f'{name}: no {cert_key}')
+            problems.append(f'{cluster.q(name)}: no {cert_key}')
             continue
         result = subprocess.run(
             ['openssl', 'verify', '-CAfile', str(ca_file)],
@@ -578,7 +591,7 @@ def verify_secrets(cluster, names, root_pem, workdir):
             input=secret_file(found[name], cert_key),
         )
         if result.returncode != 0:
-            problems.append(f'{name}: {cert_key} does not verify against the root')
+            problems.append(f'{cluster.q(name)}: {cert_key} does not verify against the root')
     return problems
 
 
@@ -589,7 +602,7 @@ def check_secrets(cluster, names, root_pem, workdir):
         problems.extend(verify_secrets(cluster, names, root_pem, workdir))
         return f'{len(names) - 1} certificates OK' if not problems else f'{len(problems)} problem(s)'
 
-    spin('  secrets match the root', check)
+    spin(f'  secrets in {cluster.namespace} match the root', check)
     for p in problems:
         print(f'    {p}')
     return not problems
@@ -640,19 +653,21 @@ def check_health(cluster):
 def regenerate(cluster, ci):
     names, found, workloads = discover(cluster, ci)
 
-    print('Step 1/3: Back up the certificate secrets inside the cluster')
-    confirm(f'  Copy {len(found)} secret(s) to *-backup-<timestamp>?')
+    print(f'Step 1/3: Back up the certificate secrets in namespace {cluster.namespace}')
+    confirm(f'  Copy {len(found)} secret(s) in {cluster.namespace} to *-backup-<timestamp>?')
     stamp = backup(cluster, found)
     print()
 
-    print('Step 2/3: Generate a new root, re-sign every service certificate, restart every workload')
+    print(
+        f'Step 2/3: Generate a new root, re-sign every service certificate, restart every workload in {cluster.namespace}'
+    )
     print('  OUTAGE: from the secret swap until every workload above has restarted, services')
     print('  on the old and new roots cannot talk to each other. There is no pause in between.')
     if ci.enabled:
         print('  CI merges and deploys are frozen first, and unfrozen once everything checks out.')
     else:
         print('  CI is NOT being frozen: make sure no deploy runs, or it could overwrite the new certificates.')
-    confirm('  Regenerate and restart?')
+    confirm(f'  Regenerate and restart in namespace {cluster.namespace}?')
 
     try:
         ci.freeze()
@@ -661,11 +676,11 @@ def regenerate(cluster, ci):
             root_pem = generate_and_apply(cluster, workdir)
             if not check_secrets(cluster, names, root_pem, workdir):
                 print('  Restarting anyway: running pods still use the old certificates in memory, but any')
-                print('  pod that restarts from now on gets the broken ones. Consider --rollback.')
+                print(f'  pod that restarts from now on gets the broken ones. Consider --rollback{cluster.flag()}.')
             restarted = restart(cluster, workloads)
             print()
 
-            print('Step 3/3: Verify')
+            print(f'Step 3/3: Verify namespace {cluster.namespace}')
             # Checked again after the restart in case a CI deploy re-signed against the old root meanwhile.
             secrets_ok = check_secrets(cluster, names, root_pem, workdir)
             health_ok = check_health(cluster)
@@ -678,14 +693,17 @@ def regenerate(cluster, ci):
         ci.unfreeze()
         print()
         next_refresh = datetime.date.today() + datetime.timedelta(days=REFRESH_EVERY_DAYS)
-        print('Done.')
+        print(f'Done: namespace {cluster.namespace} has new certificates.')
         print('  Smoke test: run a small batch and check that it succeeds and its log comes back.')
-        print(f'  Backups are labelled {BACKUP_LABEL}={stamp}. Once satisfied, run with --cleanup-backups.')
+        print(
+            f'  Backups in {cluster.namespace} are labelled {BACKUP_LABEL}={stamp}.'
+            f' Once satisfied, run with --cleanup-backups{cluster.flag()}.'
+        )
         print(f'  Next refresh due by {next_refresh} (the root expires after {ROOT_DAYS} days).')
     else:
         print()
         print('Finished with problems (see above).')
-        print(f'  To restore the previous certificates: run with --rollback (backup {stamp}).')
+        print(f'  To restore the previous certificates: run with --rollback{cluster.flag()} (backup {stamp}).')
         ci.note_left_frozen()
         sys.exit(1)
 
@@ -698,7 +716,7 @@ def rollback(cluster, ci, stamp):
 
     sets = cluster.backups()
     if not sets:
-        fail('No backups found.')
+        fail(f'No backups found in namespace {cluster.namespace}.')
     complete = [st for st, secrets in sets.items() if backup_set_complete(secrets)]
     if not complete:
         fail(f'No complete backups found. Incomplete: {", ".join(sets)}')
@@ -711,20 +729,22 @@ def rollback(cluster, ci, stamp):
 
     names = managed_secret_names(cluster.namespace)
     workloads = find_workloads(cluster, names)
-    print(f'Backup {stamp}:')
+    print(f'Backup {stamp} in namespace {cluster.namespace}:')
     for s in backup_secrets:
-        print(f'  {s["metadata"]["name"]} -> {s["metadata"]["annotations"][BACKUP_OF_ANNOTATION]}')
+        print(
+            f'  {cluster.q(s["metadata"]["name"])} -> {cluster.q(s["metadata"]["annotations"][BACKUP_OF_ANNOTATION])}'
+        )
     print()
-    print('Workloads to restart:')
+    print(f'Workloads in namespace {cluster.namespace} to restart:')
     for w in workloads:
-        print(f'  {w}')
+        print(f'  {cluster.q(w)}')
     print()
 
-    print('Step 1/2: Restore the backup and restart every workload')
+    print(f'Step 1/2: Restore the backup and restart every workload in {cluster.namespace}')
     print('  OUTAGE: as for a regeneration, until every workload has restarted.')
     if ci.enabled:
         print('  CI merges and deploys are frozen first, and unfrozen once everything checks out.')
-    confirm('  Restore and restart?')
+    confirm(f'  Restore and restart in namespace {cluster.namespace}?')
     try:
         ci.freeze()
         for s in backup_secrets:
@@ -738,13 +758,13 @@ def rollback(cluster, ci, stamp):
             }
 
             try:
-                spin(f'  {original}', partial(restore_secret, cluster, manifest))
+                spin(f'  {cluster.q(original)}', partial(restore_secret, cluster, manifest))
             except RuntimeError as e:
-                fail(f'Restoring {original} failed: {e}\nRerun --rollback {stamp}.')
+                fail(f'Restoring {cluster.q(original)} failed: {e}\nRerun --rollback {stamp}{cluster.flag()}.')
         restarted = restart(cluster, workloads)
         print()
 
-        print('Step 2/2: Verify')
+        print(f'Step 2/2: Verify namespace {cluster.namespace}')
         root_pem = next(
             secret_file(s, 'hail-root-cert.pem')
             for s in backup_secrets
@@ -759,7 +779,7 @@ def rollback(cluster, ci, stamp):
     if restarted and secrets_ok and health_ok:
         ci.unfreeze()
         print()
-        print('Done. The previous certificates are back.')
+        print(f'Done. The previous certificates are back in namespace {cluster.namespace}.')
     else:
         print()
         print('Finished with problems (see above).')
@@ -770,20 +790,21 @@ def rollback(cluster, ci, stamp):
 def cleanup_backups(cluster):
     sets = cluster.backups()
     if not sets:
-        print('No backups found.')
+        print(f'No backups found in namespace {cluster.namespace}.')
         return
+    print(f'Backups in namespace {cluster.namespace}:')
     for stamp, backup_secrets in sets.items():
         incomplete = '' if backup_set_complete(backup_secrets) else ' (incomplete)'
         print(f'  {stamp}: {len(backup_secrets)} secret(s){incomplete}')
     print()
-    confirm(f'  Delete all {len(sets)} backup set(s)?')
+    confirm(f'  Delete all {len(sets)} backup set(s) in namespace {cluster.namespace}?')
 
     def delete():
         cluster.kubectl('delete', 'secrets', '-l', BACKUP_LABEL)
         return 'done'
 
     try:
-        spin('  deleting', delete)
+        spin(f'  deleting from {cluster.namespace}', delete)
     except RuntimeError as e:
         fail(f'Deleting backups failed: {e}')
     print()
@@ -816,11 +837,11 @@ def main():
     # CI only deploys to default; dev namespaces only change when their owner deploys.
     ci = CiFreeze(enabled=args.namespace == 'default' and not args.no_ci_freeze)
     if args.rollback is not None:
-        print('Internal TLS certificates: rollback')
+        print(f'Internal TLS certificates: rollback (namespace {cluster.namespace})')
     elif args.cleanup_backups:
-        print('Internal TLS certificates: clean up backups')
+        print(f'Internal TLS certificates: clean up backups (namespace {cluster.namespace})')
     else:
-        print('Internal TLS certificates: regenerate')
+        print(f'Internal TLS certificates: regenerate (namespace {cluster.namespace})')
     print()
     check_prereqs(cluster)
 
