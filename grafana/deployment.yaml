@@ -228,6 +228,9 @@ spec:
             name: grafana-shared
           - mountPath: /gsa-key
             name: grafana-gsa-key
+          - mountPath: /ssl-config
+            name: ssl-config-grafana
+            readOnly: true
          resources:
            requests:
              cpu: "10m"
@@ -331,18 +334,20 @@ data:
         version: 1
 {% endif %}
       - name: Prometheus
+        # Pinned so dashboards and alert rules that reference it by uid survive the datasource being recreated
+        uid: yUf7pKyMz
         type: prometheus
         url: https://prometheus/
         jsonData:
           httpHeaderName1: 'Authorization'
-          tlsSkipVerify: true
-          tlsAuth: true
+          tlsAuthWithCACert: true
           oauthPassThru: true
           keepCookies:
             - {{ global.cloud }}_session
             - {{ global.cloud }}_sesh
         secureJsonData:
           httpHeaderValue1: 'Bearer $__file{/grafana-shared/token}'
+          tlsCACert: $__file{/ssl-config/grafana-outgoing.pem}
         editable: true
         withCredentials: true
 ---
