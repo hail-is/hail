@@ -37,7 +37,7 @@ class ReadableStream(abc.ABC):
         return False
 
     def tell(self) -> int:
-        raise NotImplementedError
+        raise io.UnsupportedOperation
 
     def close(self) -> None:
         self._closed = True
