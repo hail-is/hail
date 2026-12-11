@@ -602,7 +602,8 @@ private[columnar] object ColumnarRowReader {
   def read(fs: FS, path: String, schema: Schema, pt: PStruct): IndexedSeq[Row] = {
     val parquetSchema = ColumnarSchema.toParquet(schema)
     val plan = ColumnarReadPlan(pt, parquetSchema, None, TableReader.uidFieldName, pt.virtualType)
-    val source = ColumnarSourceSpec(ColumnarSchema.serialize(schema), plan.leafPaths).open(fs, path)
+    val source =
+      ColumnarSourceSpec(ColumnarSchema.serialize(schema), plan.leafPaths, None).open(fs, path)
     try {
       def skip(node: ReadNode): Unit =
         node.leaves.foreach(i => source.leaf(i).skip(node.repetitionLevel))
