@@ -34,7 +34,7 @@ object InferType {
         val tupleFieldTypes = TTuple(aggSignatures.map(_ => TBinary): _*)
         TStream(newKey.typ.asInstanceOf[TStruct].insertFields(IndexedSeq(("agg", tupleFieldTypes))))
       case _: ArrayLen => TInt32
-      case _: StreamIota => TStream(TInt32)
+      case x: StreamIota => TStream(x.start.typ)
       case _: StreamRange => TStream(TInt32)
       case _: SeqSample => TStream(TInt32)
       case _: ArrayZeros => TArray(TInt32)
