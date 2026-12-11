@@ -42,7 +42,7 @@ object ColumnarFileSink {
 
   /* HotSpot rejects byte arrays larger than Int.MaxValue - 2 (JDK SOFT_MAX_ARRAY_LENGTH is
    * Int.MaxValue - 8). */
-  private val MaxBinaryBufSize: Int = Int.MaxValue - 8
+  private[columnar] val MaxBinaryBufSize: Int = Int.MaxValue - 8
 
   private[columnar] class OutputStreamFile(
     openStream: () => OutputStream,
