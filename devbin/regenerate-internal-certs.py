@@ -679,6 +679,7 @@ def regenerate(cluster, ci):
         print()
         next_refresh = datetime.date.today() + datetime.timedelta(days=REFRESH_EVERY_DAYS)
         print('Done.')
+        print('  Smoke test: run a small batch and check that it succeeds and its log comes back.')
         print(f'  Backups are labelled {BACKUP_LABEL}={stamp}. Once satisfied, run with --cleanup-backups.')
         print(f'  Next refresh due by {next_refresh} (the root expires after {ROOT_DAYS} days).')
     else:
