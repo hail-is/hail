@@ -174,7 +174,7 @@ object TableNativeWriter {
         }
       }(GetField(_, "oldCtx")).mapCollectWithContextsAndGlobals("table_native_writer") {
         (rows, ctxRef) =>
-          bindIR(GetField(ctxRef, "writeCtx") + UUID4()) { partFile =>
+          bindIR(GetField(ctxRef, "writeCtx") + UUID(4)) { partFile =>
             val partRoot = Str(s"$path/rows/parts/")
             val indexRoot = Str(s"$path/index/")
             TableNativeWriter.writePartition(
@@ -577,7 +577,7 @@ case class TableTextWriter(
       }
     }(GetField(_, "oldCtx")).mapCollectWithContextsAndGlobals("table_text_writer") {
       (rows, ctxRef) =>
-        val file = GetField(ctxRef, "partFile") + UUID4() + Str(ext)
+        val file = GetField(ctxRef, "partFile") + UUID(4) + Str(ext)
         WritePartition(rows, file, lineWriter)
     } { (parts, _) =>
       val commit = TableTextFinalizer(path, ts.rowType, delimiter, header, exportType)
@@ -838,7 +838,7 @@ case class TableNativeFanoutWriter(
     }(
       GetField(_, "oldCtx")
     ).mapCollectWithContextsAndGlobals("table_native_fanout_writer") { (rows, ctxRef) =>
-      bindIR(GetField(ctxRef, "writeCtx") + UUID4()) { partFile =>
+      bindIR(GetField(ctxRef, "writeCtx") + UUID(4)) { partFile =>
         val partResult = streamAggIR(rows) { row =>
           maketuple(targets.map { target =>
             aggBindIR(SelectFields(row, target.tableType.rowType.fieldNames)) { targetRow =>

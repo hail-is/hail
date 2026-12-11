@@ -28,7 +28,7 @@ object Family extends Enumeration {
   val Const
 
   // a ref or input, or binds, branches, loops, throws, calls a function or
-  // applies a built-in operator; also one-off helpers (UUID4, Consume,
+  // applies a built-in operator; also one-off helpers (UUID, Consume,
   // ConsoleLog)
   , Core
 
@@ -784,9 +784,17 @@ object Main {
       )
       .withPreamble("lazy val paramIdx: Map[Name, Int] = params.map(_._1).zipWithIndex.toMap")
 
-    r += node(Core, "UUID4", in("id", att("String")))
+    r += node(
+      Core,
+      "UUID",
+      in("version", att("Int")).withConstraint(self => s"$self == 4 || $self == 7"),
+      in("id", att("String")),
+    )
       .withDocstring(
-        """WARNING! This node can only be used when trying to append a one-off,
+        """Generates a random UUID string of the given version: 4 (fully random) or 7 (Unix
+          |millisecond timestamp prefix, then random).
+          |
+          |WARNING! This node can only be used when trying to append a one-off,
           |random string that will not be reused elsewhere in the pipeline.
           |Any other uses will need to write and then read again; this node is non-deterministic
           |and will not e.g. exhibit the correct semantics when self-joining on streams.

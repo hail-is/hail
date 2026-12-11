@@ -59,7 +59,7 @@ object LowerDistributedSort extends Logging {
           TableNativeWriter.writePartition(
             spec,
             _,
-            partFile = UUID4(),
+            partFile = UUID(4),
             partRoot = Str(initialTmpPath),
             indexRoot = None,
             pKey = pSortKey,
@@ -522,7 +522,7 @@ object LowerDistributedSort extends Logging {
           TableNativeWriter.writePartition(
             spec,
             sortedStream,
-            partFile = UUID4(),
+            partFile = UUID(4),
             partRoot = Str(initialTmpPath),
             indexRoot = None,
             pKey = pSortKey,

@@ -3451,7 +3451,8 @@ class IRSuite {
       True(),
       False(),
       Void(),
-      UUID4(),
+      UUID(4),
+      UUID(7),
       Cast(i, TFloat64),
       CastRename(NA(TStruct("a" -> TInt32)), TStruct("b" -> TInt32)),
       NA(TInt32),
@@ -4475,7 +4476,7 @@ class IRSuite {
     val writer = ETypeValueWriter(spec)
     val reader = ETypeValueReader(spec)
     val prefix = ctx.createTmpPath("test-read-write-values")
-    val filename = WriteValue(node, Str(prefix) + UUID4(), writer)
+    val filename = WriteValue(node, Str(prefix) + UUID(4), writer)
     Array(value, null).foreach { v =>
       assertEvalsTo(ReadValue(filename, reader, pt.virtualType), FastSeq(v -> pt.virtualType), v)
     }
@@ -4496,7 +4497,7 @@ class IRSuite {
         MakeStruct(FastSeq()),
         "test",
         NA(TString),
-      )((ctx, _) => WriteValue(ctx, Str(prefix) + UUID4(), writer))
+      )((ctx, _) => WriteValue(ctx, Str(prefix) + UUID(4), writer))
     )(files => mapIR(ToStream(files))(ReadValue(_, reader, pt.virtualType)))
 
     ArraySeq(value, null).foreach { v =>
@@ -4504,11 +4505,32 @@ class IRSuite {
     }
   }
 
-  @Test def testUUID4(implicit ctx: ExecuteContext): Unit = {
-    val single = UUID4()
+  @Test def testUUID4(implicit ctx: ExecuteContext): Unit =
+    assertUUIDSemantics(UUID(4), version = '4')
+
+  @Test def testUUID7(implicit ctx: ExecuteContext): Unit = {
+    val before = System.currentTimeMillis()
+    val single = UUID(7)
+    val id = eval(single).asInstanceOf[String]
+    val after = System.currentTimeMillis()
+    val millis = java.lang.Long.parseLong(id.substring(0, 8) + id.substring(9, 13), 16)
+    assert(before <= millis && millis <= after, s"$before <= $millis <= $after")
+    assertUUIDSemantics(single, version = '7')
+  }
+
+  @Test def testUUIDRejectsUnsupportedVersion(): Unit =
+    ArraySeq(0, 1, 5, 6, 8).foreach { v =>
+      interceptException[IllegalArgumentException]("requirement failed")(UUID(v))
+    }
+
+  private[this] def assertUUIDSemantics(
+    single: IR,
+    version: Char,
+  )(implicit ctx: ExecuteContext
+  ): Unit = {
     val hex = "[0-9a-f]"
-    val format = s"$hex{8}-$hex{4}-$hex{4}-$hex{4}-$hex{12}"
-    // 12345678-1234-5678-1234-567812345678
+    val format = s"$hex{8}-$hex{4}-$version$hex{3}-[89ab]$hex{3}-$hex{12}"
+    // 12345678-1234-v678-a234-567812345678
     assertEvalsTo(
       bindIR(single) { s =>
         invoke("regexMatch", TBoolean, Str(format), s) &&

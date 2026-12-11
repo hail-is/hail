@@ -18,7 +18,7 @@ object FoldConstants {
       {
         case _: Ref |
             _: In |
-            _: UUID4 |
+            _: UUID |
             _: ApplyAggOp |
             _: ApplyScanOp |
             _: MakeNDArray |

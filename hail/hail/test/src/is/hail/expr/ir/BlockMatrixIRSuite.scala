@@ -9,7 +9,7 @@ import is.hail.collection.implicits.toRichIterable
 import is.hail.expr.Nat
 import is.hail.expr.ir.defs.{
   Apply, ApplyBinaryPrimOp, ApplyUnaryPrimOp, BlockMatrixWrite, ErrorIDs, F64, I64, Literal,
-  MakeArray, MakeNDArray, MakeTuple, ReadValue, Ref, Str, ToArray, True, UUID4, WriteValue,
+  MakeArray, MakeNDArray, MakeTuple, ReadValue, Ref, Str, ToArray, True, UUID, WriteValue,
 }
 import is.hail.io.TypedCodecSpec
 import is.hail.linalg.{BlockMatrix, DenseMatrix}
@@ -402,7 +402,7 @@ class BlockMatrixIRSuite {
       ReadValue(
         WriteValue(
           read,
-          Str(ctx.createTmpPath("read-blockmatrix-ir", "hv")) + UUID4(),
+          Str(ctx.createTmpPath("read-blockmatrix-ir", "hv")) + UUID(4),
           ETypeValueWriter(spec),
         ),
         reader,
