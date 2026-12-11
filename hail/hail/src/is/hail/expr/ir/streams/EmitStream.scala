@@ -24,7 +24,7 @@ import is.hail.types.physical.stypes.concrete.{
   SBaseStructPointer, SBinaryPointer, SStackStruct, SUnreachable,
 }
 import is.hail.types.physical.stypes.interfaces._
-import is.hail.types.physical.stypes.primitives.{SFloat64Value, SInt32Value}
+import is.hail.types.physical.stypes.primitives.{SFloat64Value, SInt32Value, SInt64Value}
 import is.hail.types.virtual._
 import is.hail.utils._
 import is.hail.utils.implicits.toRichBoolean
@@ -770,18 +770,43 @@ object EmitStream {
       case StreamIota(start, step, _requiresMemoryManagementPerElement) =>
         emit(start, cb).flatMap(cb) { startCode =>
           emit(step, cb).map(cb) { stepCode =>
-            val curr = mb.genFieldThisRef[Int]("streamrange_curr")
-            val stepVar = mb.genFieldThisRef[Int]("streamrange_stop")
             val regionVar = mb.genFieldThisRef[Region]("sr_region")
+            val (initState, stepState, elemValue): (
+              EmitCodeBuilder => Unit,
+              EmitCodeBuilder => Unit,
+              SValue,
+            ) = start.typ match {
+              case TInt32 =>
+                val curr = mb.genFieldThisRef[Int]("streamiota_curr")
+                val stepVar = mb.genFieldThisRef[Int]("streamiota_step")
+                (
+                  cb => {
+                    val startVar = startCode.asInt.value
+                    cb.assign(stepVar, stepCode.asInt.value)
+                    cb.assign(curr, startVar - stepVar)
+                  },
+                  cb => cb.assign(curr, curr + stepVar),
+                  new SInt32Value(curr),
+                )
+              case TInt64 =>
+                val curr = mb.genFieldThisRef[Long]("streamiota_curr")
+                val stepVar = mb.genFieldThisRef[Long]("streamiota_step")
+                (
+                  cb => {
+                    val startVar = startCode.asLong.value
+                    cb.assign(stepVar, stepCode.asLong.value)
+                    cb.assign(curr, startVar - stepVar)
+                  },
+                  cb => cb.assign(curr, curr + stepVar),
+                  new SInt64Value(curr),
+                )
+            }
             val producer: StreamProducer = new StreamProducer {
               override def method: EmitMethodBuilder[_] = mb
               override val length: Option[EmitCodeBuilder => Code[Int]] = None
 
-              override def initialize(cb: EmitCodeBuilder, outerRegion: Value[Region]): Unit = {
-                val startVar = startCode.asInt.value
-                cb.assign(stepVar, stepCode.asInt.value)
-                cb.assign(curr, startVar - stepVar)
-              }
+              override def initialize(cb: EmitCodeBuilder, outerRegion: Value[Region]): Unit =
+                initState(cb)
 
               override val elementRegion: Settable[Region] = regionVar
 
@@ -789,11 +814,11 @@ object EmitStream {
                 _requiresMemoryManagementPerElement
 
               override val LproduceElement: CodeLabel = mb.defineAndImplementLabel { cb =>
-                cb.assign(curr, curr + stepVar)
+                stepState(cb)
                 cb.goto(LproduceElementDone)
               }
 
-              val element: EmitCode = EmitCode.present(mb, new SInt32Value(curr))
+              val element: EmitCode = EmitCode.present(mb, elemValue)
 
               override def close(cb: EmitCodeBuilder): Unit = {}
             }

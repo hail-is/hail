@@ -788,7 +788,9 @@ class StreamIota(IR):
     def _handle_randomness(self, create_uids):
         assert create_uids
         elt = Env.get_uid()
-        return StreamMap(self, elt, MakeTuple([Cast(Ref(elt, tint32), tint64), Ref(elt, tint32)]))
+        elem_type = self.start.typ
+        uid = Ref(elt, elem_type) if elem_type == tint64 else Cast(Ref(elt, elem_type), tint64)
+        return StreamMap(self, elt, MakeTuple([uid, Ref(elt, elem_type)]))
 
     @typecheck_method(start=IR, step=IR)
     def copy(self, start, step):
@@ -802,7 +804,9 @@ class StreamIota(IR):
     def _compute_type(self, env, agg_env, deep_typecheck):
         self.start.compute_type(env, agg_env, deep_typecheck)
         self.step.compute_type(env, agg_env, deep_typecheck)
-        return tstream(tint32)
+        assert self.start.typ in (tint32, tint64)
+        assert self.step.typ == self.start.typ
+        return tstream(self.start.typ)
 
 
 class StreamRange(IR):
