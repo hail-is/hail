@@ -1,15 +1,18 @@
 // A non-OK response from a Hail service. `message` names the request, for logs; `reason` is just
 // the server's explanation (aiohttp's "400: <reason>" body, minus the status prefix), for showing
-// to a user.
+// to a user. `status` lets the query client skip retrying 4xx, and `retryAfterMs` carries any
+// Retry-After the server sent (the batch front end sends one with its 503s).
 export class HailApiError extends Error {
   readonly status: number;
   readonly reason: string;
+  readonly retryAfterMs: number | null;
 
-  constructor(message: string, status: number, reason: string) {
+  constructor(message: string, status: number, reason: string, retryAfterMs: number | null) {
     super(message);
     this.name = 'HailApiError';
     this.status = status;
     this.reason = reason;
+    this.retryAfterMs = retryAfterMs;
   }
 }
 
@@ -17,6 +20,12 @@ export class HailApiError extends Error {
 export function userFacingErrorMessage(e: unknown): string {
   if (e instanceof HailApiError) return e.reason;
   return e instanceof Error ? e.message : String(e);
+}
+
+function parseRetryAfterMs(header: string | null): number | null {
+  if (header == null) return null;
+  const secs = Number(header);
+  return Number.isFinite(secs) && secs >= 0 ? secs * 1000 : null;
 }
 
 // Sends a request to a Hail service API endpoint, attaching the CSRF token (read from the
@@ -37,7 +46,12 @@ async function hailFetch(url: string, init?: RequestInit): Promise<Response> {
   if (!resp.ok) {
     const text = await resp.text().catch(() => '');
     const reason = text.trim().replace(/^\d{3}: /, '') || `HTTP ${resp.status}`;
-    throw new HailApiError(`${method} ${url} failed (HTTP ${resp.status})${text ? `: ${text}` : ''}`, resp.status, reason);
+    throw new HailApiError(
+      `${method} ${url} failed (HTTP ${resp.status})${text ? `: ${text}` : ''}`,
+      resp.status,
+      reason,
+      parseRetryAfterMs(resp.headers.get('Retry-After')),
+    );
   }
   return resp;
 }

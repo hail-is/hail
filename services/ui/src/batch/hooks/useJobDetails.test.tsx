@@ -36,7 +36,7 @@ function makeFetch({ log = LOG_V1, job = mockJob }: MockFetchOpts = {}) {
     if (u === `${JOB_URL}/preemption_costs`) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve(mockPreemptionCosts) });
     }
-    return Promise.resolve({ ok: false, status: 404 });
+    return Promise.resolve({ ok: false, status: 404, headers: new Headers() });
   });
 }
 
@@ -191,7 +191,7 @@ describe('T5 — pending logs banner on changed content', () => {
       if (u.includes('/resource_usage')) {
         return Promise.resolve({ ok: true, json: () => Promise.resolve(null) });
       }
-      return Promise.resolve({ ok: false, status: 404 });
+      return Promise.resolve({ ok: false, status: 404, headers: new Headers() });
     });
     vi.stubGlobal('fetch', fetchSpy);
 
