@@ -24,6 +24,13 @@ How easy is it to roll back this PR if something goes wrong? Consider reasons wh
 Standard: all PRs must pass the CI suite run against their changes. 
 Additionally: Mention any testing or other validation performed beyond what CI would run.
 
+## Stack Meta
+
+Delete this section unless this PR is the first PR (position 1, nearest to main) of a native GitHub stack (gh stack). CI uses it to name the stack in its PR list.
+
+name: <short name for the stack>
+reference doc: <link to a design doc or RFC (delete if N/A)>
+
 ## Security Assessment
 
 Delete all except the correct answer:
