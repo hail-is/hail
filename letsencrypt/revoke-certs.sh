@@ -18,7 +18,7 @@ do
             -d bogus-for-revoke.$subject_name \
             -n \
             --agree-tos \
-            -m cseed@broadinstitute.org \
+            -m hail-team@broadinstitute.org \
             -d $subject_name \
             -d $subject_alternate_names
 
