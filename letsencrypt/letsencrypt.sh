@@ -11,7 +11,7 @@
 # With FORCE set, request a certificate even when the current one is not due. With DRY_RUN
 # set, always run the challenge, against the Let's Encrypt staging server, and change
 # nothing.
-set -ex
+set -ex -o pipefail
 
 CURRENT=$(mktemp -d)
 # A missing secret key leaves an empty file, which check-cert.py reports as unreadable.
