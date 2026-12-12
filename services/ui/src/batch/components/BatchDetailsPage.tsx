@@ -14,6 +14,7 @@ import { jobListFilterText } from '../../shared/querySyntax';
 import { useBatchDetails } from '../hooks/useBatchDetails';
 import { rootJobGroup } from '../hooks/useJobGroups';
 import { JobGroupTree } from './JobGroupTree';
+import { BatchTimingPanel } from './BatchTimingPanel';
 import type { ScanProgress } from '../../shared/useJobList';
 
 interface Props {
@@ -180,9 +181,9 @@ function JobRow({ basePath, batchId, job }: { basePath: string; batchId: string;
   );
 }
 
-type JobsTab = 'list' | 'groups';
+type JobsTab = 'list' | 'groups' | 'timing';
 
-const TABS: readonly (readonly [JobsTab, string])[] = [['list', 'Jobs'], ['groups', 'Job groups']];
+const TABS: readonly (readonly [JobsTab, string])[] = [['list', 'Jobs'], ['groups', 'Job groups'], ['timing', 'Timing']];
 
 function TabBar({ tab, onChange }: { tab: JobsTab; onChange: (_t: JobsTab) => void }): JSX.Element {
   return (
@@ -450,6 +451,11 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
                 root={rootJobGroup(batch)}
                 refetchInterval={tab === 'groups' ? pollInterval : false}
               />
+            </div>
+          )}
+          {opened.has('timing') && (
+            <div hidden={tab !== 'timing'}>
+              <BatchTimingPanel api={api} basePath={basePath} batch={batch} live={tab === 'timing' && pollInterval !== false} />
             </div>
           )}
           <div className={tab === 'list' ? 'flex flex-col' : 'hidden'}>

@@ -82,10 +82,17 @@ export function createLimiter(max: number): Limiter {
   };
 }
 
+// How many job ids the range spans, which bounds how many jobs it can hold.
+export function rangeWidth(range: ScanRange): number {
+  return range.min == null || range.max == null ? 0 : range.max - range.min + 1;
+}
+
 export interface AllJobsResult {
   // In job id order. Null until every block has loaded once; after that, a new block (the batch
   // grew) shows the previous complete list until it arrives.
   jobs: JobListEntry[] | null;
+  // The range spans more than `maxRangeWidth` ids, so no blocks were fetched.
+  tooLarge: boolean;
   error: unknown;
   isFetching: boolean;
   dataUpdatedAt: number;
@@ -96,7 +103,8 @@ export function useAllJobs(
   api: HailApi,
   batchId: number | string,
   params: AllJobsParams,
-  { enabled = true, refetchInterval = false }: { enabled?: boolean; refetchInterval?: number | false } = {},
+  { enabled = true, refetchInterval = false, maxRangeWidth = Infinity }:
+    { enabled?: boolean; refetchInterval?: number | false; maxRangeWidth?: number } = {},
 ): AllJobsResult {
   const [limit] = useState(() => createLimiter(MAX_BLOCKS_IN_FLIGHT));
   const lastComplete = useRef<{ identity: string; jobs: JobListEntry[] } | null>(null);
@@ -112,7 +120,8 @@ export function useAllJobs(
     refetchInterval,
   });
   const range = rangeQuery.data;
-  const starts = range ? blockStarts(range) : [];
+  const tooLarge = range != null && rangeWidth(range) > maxRangeWidth;
+  const starts = range && !tooLarge ? blockStarts(range) : [];
 
   const blocks = useQueries({
     queries: starts.map((start) => ({
@@ -126,12 +135,13 @@ export function useAllJobs(
     })),
   });
 
-  if (range && blocks.every((b) => b.data)) {
+  if (range && !tooLarge && blocks.every((b) => b.data)) {
     lastComplete.current = { identity, jobs: blocks.flatMap((b) => b.data?.jobs ?? []) };
   }
 
   return {
-    jobs: lastComplete.current?.identity === identity ? lastComplete.current.jobs : null,
+    jobs: !tooLarge && lastComplete.current?.identity === identity ? lastComplete.current.jobs : null,
+    tooLarge,
     error: rangeQuery.error ?? blocks.find((b) => b.error)?.error ?? null,
     isFetching: rangeQuery.isFetching || blocks.some((b) => b.isFetching),
     dataUpdatedAt: Math.max(rangeQuery.dataUpdatedAt, ...blocks.map((b) => b.dataUpdatedAt)),
