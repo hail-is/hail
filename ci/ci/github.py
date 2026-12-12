@@ -1,6 +1,7 @@
 import asyncio
 import concurrent.futures
 import datetime
+import functools
 import json
 import logging
 import os
@@ -12,6 +13,8 @@ import traceback
 from shlex import quote as shq
 from typing import (
     Any,
+    Awaitable,
+    Callable,
     Dict,
     FrozenSet,
     Iterable,
@@ -23,6 +26,7 @@ from typing import (
     Sequence,
     Set,
     Tuple,
+    TypeVar,
     Union,
 )
 
@@ -213,7 +217,18 @@ class MergeFailureBatch:
         self.attributes = attributes
 
 
+class GitHubCallFailed(Exception):
+    """A GitHub call that still failed after retries, with which call it was."""
+
+    def __init__(self, what: str, cause: BaseException):
+        super().__init__(f'{what}: {cause}')
+        self.what = what
+        self.cause = cause
+
+
 def describe_exception(e: BaseException) -> str:
+    if isinstance(e, GitHubCallFailed):
+        return f'{e.what}: {describe_exception(e.cause)}'
     if isinstance(e, CalledProcessError):
         stdout = e.stdout.decode('utf-8', errors='replace')
         stderr = e.stderr.decode('utf-8', errors='replace')
@@ -237,6 +252,7 @@ DO_NOT_MERGE = {STACKED_PR, WIP}
 GITHUB_ASYNC_MERGE_HEADERS = {'X-GitHub-Api-Version': '2026-03-10'}
 
 MergeResult = Literal['merged', 'pending', 'failed']
+MergePausedReason = Literal['frozen', 'deploying']
 
 
 class PendingMerge(NamedTuple):
@@ -278,6 +294,25 @@ class GraphQLRateLimit(NamedTuple):
 class FailedMerge(NamedTuple):
     failures: int
     retry_after_ms: int
+
+
+class LastUpdate(NamedTuple):
+    started_ms: int
+    finished_ms: int
+    error: Optional[str]
+
+
+class GitHubApiError(NamedTuple):
+    at_ms: int
+    operation: str
+    status: Optional[int]
+    message: str
+
+
+class RestRateLimit(NamedTuple):
+    remaining: int
+    limit: int
+    reset_at: str  # ISO 8601
 
 
 MERGE_RETRY_BACKOFF_SECS = [60, 600, 3600]
@@ -456,6 +491,20 @@ class PR(Code):
     def testable(self):
         return DO_NOT_TEST not in self.labels
 
+    async def could_be_merge_candidate(self, db: Database) -> bool:
+        # an up-to-date passing build, or one that's pending but hasn't failed yet
+        return (
+            self.review_state == 'approved'
+            and not self.build_failed_on_at_least_one_platform()
+            and await self.authorized(db)
+        )
+
+    async def needs_build(self, db: Database, on_deck: bool) -> bool:
+        """Whether _heal should start a build, if a build slot is free. The on-deck PR is rebuilt when out of date."""
+        if self.target_branch.sha is None or not await self.authorized(db) or not self.testable():
+            return False
+        return not self.batch or (on_deck and self.batch.attributes['target_sha'] != self.target_branch.sha)
+
     def merge_priority(self):
         # passed > unknown > failed
         if self.build_succeeding_on_all_platforms():
@@ -570,9 +619,11 @@ class PR(Code):
             log.exception(
                 f'{self.short_str()}: notify github of build state failed due to exception: {f"/repos/{self.target_branch.branch.repo.short_str()}/statuses/{self.source_sha}"} / {data} / {e}'
             )
+            self.target_branch.record_github_api_error(f'post status {self.number}', e)
             await self._record_status_post_failed(db, gh_status, e)
         except aiohttp.client_exceptions.ClientResponseError as e:
             log.exception(f'{self.short_str()}: Unexpected exception in post to github: {data}')
+            self.target_branch.record_github_api_error(f'post status {self.number}', e)
             await self._record_status_post_failed(db, gh_status, e)
 
     async def _record_status_post_failed(self, db: Database, gh_status: GithubStatus, e: BaseException):
@@ -606,6 +657,7 @@ class PR(Code):
                     log.exception(f'{self.short_str()}: post assignees to github failed due to exception: {data}')
                 else:
                     log.exception(f'{self.short_str()}: Unexpected exception in post to github: {data}')
+                self.target_branch.record_github_api_error(f'assign reviewers {self.number}', e)
                 await record_event(
                     db,
                     CIEvent.REVIEWER_ASSIGN_FAILED,
@@ -954,13 +1006,7 @@ mkdir -p {shq(repo_dir)}
                 await self.post_github_status(db, gh, self.intended_github_status)
                 self.last_known_github_status[GITHUB_STATUS_CONTEXT] = self.intended_github_status
 
-        if not await self.authorized(db):
-            return
-
-        if not self.testable():
-            return
-
-        if not self.batch or (on_deck and self.batch.attributes['target_sha'] != self.target_branch.sha):
+        if await self.needs_build(db, on_deck):
             if self.batch:
                 old_target = self.batch.attributes['target_sha']
                 await self.request_build(db, f'target sha updated {old_target[:8]} -> {self.target_branch.sha[:8]}')
@@ -974,14 +1020,30 @@ mkdir -p {shq(repo_dir)}
     def is_up_to_date(self):
         return self.batch is not None and self.target_branch.sha == self.batch.attributes['target_sha']
 
-    def is_mergeable(self) -> bool:
-        return (
-            self.review_state == 'approved'
-            and len(self.last_known_github_status) > 0
-            and all(status == GithubStatus.SUCCESS for status in self.last_known_github_status.values())
-            and self.is_up_to_date()
-            and all(label not in DO_NOT_MERGE for label in self.labels)
+    def merge_blockers(self) -> List[str]:
+        """Human-readable reasons this PR can't be merged right now; empty if it can."""
+        blockers = []
+        if self.review_state != 'approved':
+            blockers.append('changes requested' if self.review_state == 'changes_requested' else 'not approved')
+        if not self.last_known_github_status:
+            blockers.append('no status checks reported')
+        failing = sorted(c for c, s in self.last_known_github_status.items() if s == GithubStatus.FAILURE)
+        if failing:
+            blockers.append(f'checks failing: {", ".join(failing)}')
+        pending = sorted(
+            c for c, s in self.last_known_github_status.items() if s not in (GithubStatus.SUCCESS, GithubStatus.FAILURE)
         )
+        if pending:
+            blockers.append(f'checks pending: {", ".join(pending)}')
+        if self.batch is None:
+            blockers.append('not built')
+        elif not self.is_up_to_date():
+            blockers.append(f'not built against current {self.target_branch.branch.name}')
+        blockers.extend(f'label: {label}' for label in sorted(self.labels & DO_NOT_MERGE))
+        return blockers
+
+    def is_mergeable(self) -> bool:
+        return not self.merge_blockers()
 
     async def merge(self, db: Database, gh) -> Tuple[MergeResult, Optional[str]]:
         # Only called from try_to_merge, right after _heal has synced our build state to GitHub
@@ -1009,10 +1071,12 @@ mkdir -p {shq(repo_dir)}
                 log.info(f'merge {self.target_branch.branch.short_str()} {self.number} already in flight')
                 return 'pending', None
             log.info(f'merge {self.target_branch.branch.short_str()} {self.number} failed', exc_info=True)
+            self.target_branch.record_github_api_error(f'merge {self.number}', e)
             await record_event(db, CIEvent.MERGE_FAILED, **event_fields, message=describe_exception(e))
             return 'failed', None
         except aiohttp.client_exceptions.ClientResponseError as e:
             log.info(f'merge {self.target_branch.branch.short_str()} {self.number} failed', exc_info=True)
+            self.target_branch.record_github_api_error(f'merge {self.number}', e)
             await record_event(db, CIEvent.MERGE_FAILED, **event_fields, message=describe_exception(e))
             return 'failed', None
 
@@ -1041,7 +1105,26 @@ class _GitHubGraphQL(Protocol):
     async def post(self, url: str, *, data: Any) -> Any: ...
 
 
-_GITHUB_GRAPHQL_PR_CHUNK_SIZE = 100
+_GITHUB_GRAPHQL_PR_CHUNK_SIZE = 20
+
+# GitHub answers with a 502 or 504 now and then, most often to the larger GraphQL queries
+_GITHUB_5XX_RETRY_DELAYS_SECS: Tuple[float, ...] = (2, 5)
+
+_T = TypeVar('_T')
+
+
+async def _retry_github_5xx(what: str, f: Callable[[], Awaitable[_T]]) -> _T:
+    for delay in _GITHUB_5XX_RETRY_DELAYS_SECS:
+        try:
+            return await f()
+        except gidgethub.GitHubBroken as e:
+            log.warning(f'{what}: {describe_exception(e)}; retrying in {delay}s')
+        await asyncio.sleep(delay)
+    try:
+        return await f()
+    except gidgethub.GitHubBroken as e:
+        raise GitHubCallFailed(what, e) from e
+
 
 _GRAPHQL_REVIEWER_FIELDS = """
   __typename
@@ -1200,7 +1283,10 @@ async def _fetch_pr_github_data(
                     f'repository(owner: "{owner}", name: "{repo_name}") {{ {"".join(aliases)} }} }}'
                 )
 
-            response = await gh.post("/graphql", data={"query": build_query(remaining)})
+            response = await _retry_github_5xx(
+                f'POST /graphql for PRs {list(remaining)}',
+                functools.partial(gh.post, "/graphql", data={"query": build_query(remaining)}),
+            )
             if errors := response.get("errors"):
                 # GitHub returns partial data with nulls where the token can't read a field, rather than failing
                 messages = sorted({e.get("message", str(e)) for e in errors})
@@ -1275,6 +1361,13 @@ class WatchedBranch(Code):
         # From the last GitHub update's PR GraphQL query; None until the first one
         self.graphql_rate_limit: Optional[GraphQLRateLimit] = None
 
+        # Recorded for display only; nothing reads these to make a decision
+        self.last_update_started_ms: Optional[int] = None
+        self.last_update: Optional[LastUpdate] = None
+        self.last_github_api_error: Optional[GitHubApiError] = None
+        # Snapshot after the REST calls, before the GraphQL query overwrites gh.rate_limit
+        self.rest_rate_limit: Optional[RestRateLimit] = None
+
         self.merge_candidate: Optional[PR] = None
 
         # Remember an async merge that was requested but not (observed to be) completed yet
@@ -1282,6 +1375,9 @@ class WatchedBranch(Code):
 
         # Async merge failures are only observed on a later pass, so remember them to give other PRs a turn
         self.failed_merges: Dict[MergeAttempt, FailedMerge] = {}
+
+    def running_prs(self) -> List[PR]:
+        return [pr for pr in self.prs.values() if pr.batch and not pr.build_state]
 
     def prs_in_merge_priority_order(self) -> Iterable[PR]:
         return sorted(self.prs.values(), key=lambda pr: pr.merge_priority(), reverse=True)
@@ -1337,6 +1433,9 @@ class WatchedBranch(Code):
             return
 
         t_update_start = time.monotonic()
+        started_ms = self.last_update_started_ms = time_msecs()
+        error: Optional[str] = None
+        stage = 'start'
         try:
             log.info(f'start update {self.short_str()}')
             self.updating = True
@@ -1344,22 +1443,54 @@ class WatchedBranch(Code):
             while self.github_changed or self.batch_changed or self.state_changed:
                 if self.github_changed:
                     self.github_changed = False
+                    stage = 'update github'
                     await self._update_github(db, gh)
 
                 if self.batch_changed:
                     self.batch_changed = False
+                    stage = 'update batch'
                     await self._update_batch(batch_client, db)
 
                 if self.state_changed:
                     self.state_changed = False
+                    stage = 'heal'
                     await self._heal(db, batch_client, gh, frozen)
-                    if (self.deploy_batch is None or self.deploy_state is not None) and not frozen and self.mergeable:
+                    if self.mergeable and self.merge_paused_reason(frozen) is None:
+                        stage = 'merge'
                         await self.try_to_merge(db, gh)
+        except BaseException as e:
+            error = f'{type(e).__name__}: {e}'
+            if isinstance(e, GitHubCallFailed):
+                self.record_github_api_error(e.what, e.cause)
+            if isinstance(e, Exception):
+                # Recorded here rather than by the caller, so updates triggered by webhooks and callbacks are recorded too
+                await record_event(
+                    db,
+                    CIEvent.UPDATE_FAILED,
+                    target_branch=self.branch.short_str(),
+                    message=f'{stage}: {describe_exception(e)}',
+                )
+            raise
         finally:
             t_total = time.monotonic() - t_update_start
             WATCHED_BRANCH_UPDATE_LATENCY.set(t_total)
             log.info(f'update done {self.short_str()} in {t_total:.1f}s')
             self.updating = False
+            self.last_update = LastUpdate(started_ms, time_msecs(), error)
+
+    def record_github_api_error(self, operation: str, e: BaseException):
+        status = getattr(e, 'status_code', None) or getattr(e, 'status', None)
+        self.last_github_api_error = GitHubApiError(
+            time_msecs(), operation, int(status) if status is not None else None, str(e)
+        )
+
+    def merge_paused_reason(self, frozen: bool) -> Optional[MergePausedReason]:
+        """Why merging is paused branch-wide, if it is. A pending merge isn't a pause."""
+        if frozen:
+            return 'frozen'
+        if self.deploy_batch is not None and self.deploy_state is None:
+            return 'deploying'
+        return None
 
     async def try_to_merge(self, db: Database, gh):
         assert self.mergeable
@@ -1445,9 +1576,11 @@ class WatchedBranch(Code):
                 self.pending_merge = None
                 return 'failed'
             log.info(f'checking pending merge {self.branch.short_str()} {pr_number} failed', exc_info=True)
+            self.record_github_api_error(f'poll pending merge {pr_number}', e)
             return 'pending'
-        except aiohttp.client_exceptions.ClientResponseError:
+        except aiohttp.client_exceptions.ClientResponseError as e:
             log.info(f'checking pending merge {self.branch.short_str()} {pr_number} failed', exc_info=True)
+            self.record_github_api_error(f'poll pending merge {pr_number}', e)
             return 'pending'
 
         result = _merge_result(response)
@@ -1469,7 +1602,8 @@ class WatchedBranch(Code):
 
         repo_ss = self.branch.repo.short_str()
 
-        branch_gh_json = await gh.getitem(f'/repos/{repo_ss}/git/refs/heads/{self.branch.name}')
+        ref_url = f'/repos/{repo_ss}/git/refs/heads/{self.branch.name}'
+        branch_gh_json = await _retry_github_5xx(f'GET {ref_url}', lambda: gh.getitem(ref_url))
         new_sha = branch_gh_json['object']['sha']
         if new_sha != self.sha:
             log.info(f'{self.branch.short_str()} sha changed: {self.sha} => {new_sha}')
@@ -1487,8 +1621,13 @@ class WatchedBranch(Code):
                 )
             self.last_seen_sha = new_sha
 
+        pulls_url = f'/repos/{repo_ss}/pulls?state=open&base={self.branch.name}'
+
+        async def list_open_prs() -> List[Dict[str, Any]]:
+            return [gh_json_pr async for gh_json_pr in gh.getiter(pulls_url)]
+
         new_prs: Dict[int, PR] = {}
-        async for gh_json_pr in gh.getiter(f'/repos/{repo_ss}/pulls?state=open&base={self.branch.name}'):
+        for gh_json_pr in await _retry_github_5xx(f'GET {pulls_url}', list_open_prs):
             number = gh_json_pr['number']
             if number in self.prs:
                 pr = self.prs[number]
@@ -1514,6 +1653,11 @@ class WatchedBranch(Code):
 
         for pr in new_prs.values():
             await pr.assign_gh_reviewer_if_requested(db, gh)
+
+        if gh.rate_limit is not None:
+            self.rest_rate_limit = RestRateLimit(
+                gh.rate_limit.remaining, gh.rate_limit.limit, gh.rate_limit.reset_datetime.isoformat()
+            )
 
         if new_prs:
             pr_github_data, rate_limit = await _fetch_pr_github_data(
@@ -1643,14 +1787,9 @@ url: {url}
         merge_candidate = None
         merge_candidate_pri = None
         for pr in self.prs.values():
-            # merge candidate if up-to-date build passing, or
-            # pending but haven't failed
-            if pr.review_state == 'approved' and not pr.build_failed_on_at_least_one_platform():
+            if await pr.could_be_merge_candidate(db):
                 pri = pr.merge_priority()
-                is_authorized = await pr.authorized(db)
-                if is_authorized and (
-                    not merge_candidate or (merge_candidate_pri is not None and pri > merge_candidate_pri)
-                ):
+                if not merge_candidate or (merge_candidate_pri is not None and pri > merge_candidate_pri):
                     merge_candidate = pr
                     merge_candidate_pri = pri
 
@@ -1659,7 +1798,7 @@ url: {url}
         if merge_candidate:
             log.info(f'merge candidate {merge_candidate.number}')
 
-        self.n_running_batches = sum(1 for pr in self.prs.values() if pr.batch and not pr.build_state)
+        self.n_running_batches = len(self.running_prs())
 
         prs_by_prio = self.prs_in_merge_priority_order()
 

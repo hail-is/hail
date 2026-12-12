@@ -43,7 +43,13 @@ from hailtop.auth import hail_credentials
 from hailtop.batch_client.aioclient import Batch, BatchClient
 from hailtop.config import get_deploy_config
 from hailtop.hail_logging import AccessLogger
-from hailtop.utils import collect_aiter, humanize_timedelta_msecs, periodically_call, retry_transient_errors
+from hailtop.utils import (
+    collect_aiter,
+    humanize_timedelta_msecs,
+    periodically_call,
+    retry_transient_errors,
+    time_msecs,
+)
 from web_common import (
     render_template,
     set_message,
@@ -69,7 +75,7 @@ from .github import (
     describe_exception,
     select_random_teammate,
 )
-from .utils import gcp_logging_queries
+from .utils import gcp_logging_queries, record_success
 
 with open(os.environ.get('HAIL_CI_OAUTH_TOKEN', 'oauth-token/oauth-token'), 'r', encoding='utf-8') as f:
     oauth_token = f.read().strip()
@@ -619,9 +625,17 @@ async def openapi(request):
 
 
 gh_router = gh_routing.Router()
+# Event types with a registered handler; only these are recorded in LAST_WEBHOOK_MS, so request-supplied event names
+# can't grow it.
+HANDLED_GITHUB_EVENTS: Set[str] = set()
 
 
-@gh_router.register('pull_request')
+def handles_github_event(event_type: str):
+    HANDLED_GITHUB_EVENTS.add(event_type)
+    return gh_router.register(event_type)
+
+
+@handles_github_event('pull_request')
 async def pull_request_callback(event):
     gh_pr = event.data['pull_request']
     number = gh_pr['number']
@@ -634,7 +648,7 @@ async def pull_request_callback(event):
             )
 
 
-@gh_router.register('push')
+@handles_github_event('push')
 async def push_callback(event):
     data = event.data
     ref = data['ref']
@@ -649,7 +663,7 @@ async def push_callback(event):
                 )
 
 
-@gh_router.register('pull_request_review')
+@handles_github_event('pull_request_review')
 async def pull_request_review_callback(event):
     gh_pr = event.data['pull_request']
     number = gh_pr['number']
@@ -680,6 +694,8 @@ async def record_github_webhook_rejection(db: Database, message: str):
 
 async def dispatch_github_event(app: web.Application, event: gh_sansio.Event):
     event.app = app  # type: ignore
+    if event.event in HANDLED_GITHUB_EVENTS:
+        app[AppKeys.LAST_WEBHOOK_MS][event.event] = time_msecs()
     await gh_router.dispatch(event)
 
 
@@ -1735,15 +1751,10 @@ async def update_loop(app: web.Application):
                 )
         except concurrent.futures.CancelledError:
             raise
-        except Exception as e:  # pylint: disable=broad-except
+        except Exception:  # pylint: disable=broad-except
+            # WatchedBranch._update records the update_failed event
             if wb:
                 log.exception(f'{wb.branch.short_str()} update failed due to exception')
-                await record_event(
-                    app[AppKeys.DB],
-                    CIEvent.UPDATE_FAILED,
-                    target_branch=wb.branch.short_str(),
-                    message=describe_exception(e),
-                )
         await asyncio.sleep(300)
 
 
@@ -1755,9 +1766,16 @@ class AppKeys(CommonAiohttpAppKeys):
     TASK_MANAGER = web.AppKey('task_manager', aiotools.BackgroundTaskManager)
     DEVELOPERS = web.AppKey('developers', List[UserData])
     EXIT_STACK = web.AppKey('exit_stack', AsyncExitStack)
+    STARTED_AT_MS = web.AppKey('started_at_ms', int)
+    LAST_WEBHOOK_MS = web.AppKey('last_webhook_ms', Dict[str, int])
+    LOOP_LAST_SUCCESS_MS = web.AppKey('loop_last_success_ms', Dict[str, int])
 
 
 async def on_startup(app: web.Application):
+    app[AppKeys.STARTED_AT_MS] = time_msecs()
+    app[AppKeys.LAST_WEBHOOK_MS] = {}
+    app[AppKeys.LOOP_LAST_SUCCESS_MS] = {}
+
     exit_stack = AsyncExitStack()
     app[AppKeys.EXIT_STACK] = exit_stack
 
@@ -1806,9 +1824,19 @@ SELECT frozen_merge_deploy FROM globals;
         k8s_client = kubernetes_asyncio.client.CoreV1Api()
         last_applied_envoy_configs: Dict[str, Tuple[dict, dict, float]] = {}
         app[AppKeys.TASK_MANAGER].ensure_future(
-            periodically_call(10, update_envoy_configs, app[AppKeys.DB], k8s_client, last_applied_envoy_configs)
+            periodically_call(
+                10,
+                record_success(update_envoy_configs, app[AppKeys.LOOP_LAST_SUCCESS_MS]),
+                app[AppKeys.DB],
+                k8s_client,
+                last_applied_envoy_configs,
+            )
         )
-        app[AppKeys.TASK_MANAGER].ensure_future(periodically_call(10, cleanup_expired_namespaces, app[AppKeys.DB]))
+        app[AppKeys.TASK_MANAGER].ensure_future(
+            periodically_call(
+                10, record_success(cleanup_expired_namespaces, app[AppKeys.LOOP_LAST_SUCCESS_MS]), app[AppKeys.DB]
+            )
+        )
 
     async with hail_credentials() as creds:
         headers = await creds.auth_headers()
