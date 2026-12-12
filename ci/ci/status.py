@@ -55,6 +55,7 @@ async def developer_branch_status(wb: WatchedBranch, db: Database, frozen: bool)
     merge_candidate = wb.merge_candidate.number if wb.merge_candidate else None
     return {
         'branch': wb.branch.name,
+        'branch_fqn': wb.branch.short_str(),
         'sha': wb.sha,
         'deploy_state': wb.deploy_state,
         'deploy_batch_id': _deploy_batch_id(wb),
@@ -93,6 +94,7 @@ def operator_branch_status(wb: WatchedBranch) -> Dict[str, Any]:
         deploy_exception = f'{type(exc).__name__}: {exc}'
     return {
         'branch': wb.branch.name,
+        'branch_fqn': wb.branch.short_str(),
         'updating': wb.updating,
         'update_started_ms': wb.last_update_started_ms if wb.updating else None,
         'dirty': [
@@ -156,4 +158,4 @@ def latest_github_api_error(watched_branches: List[WatchedBranch]) -> Optional[D
     if not errors:
         return None
     wb, err = max(errors, key=lambda e: e[1].at_ms)
-    return {'branch': wb.branch.name, **err._asdict()}
+    return {'branch': wb.branch.name, 'branch_fqn': wb.branch.short_str(), **err._asdict()}

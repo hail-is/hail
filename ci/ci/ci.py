@@ -1276,8 +1276,8 @@ async def api_events(request: web.Request, _) -> web.Response:
     if (since_ms := query.get('since_ms')) is not None:
         try:
             since = datetime.fromtimestamp(int(since_ms) / 1000, tz=timezone.utc)
-        except ValueError as exc:
-            raise web.HTTPBadRequest(text='since_ms must be an integer') from exc
+        except (ValueError, OverflowError, OSError) as exc:
+            raise web.HTTPBadRequest(text='since_ms must be an integer timestamp') from exc
         # time is stored as naive UTC
         conditions.append('time >= %s')
         args.append(since.replace(tzinfo=None))

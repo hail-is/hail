@@ -37,6 +37,7 @@ def test_is_error_counts_failure_events_and_failed_deploys():
     assert is_error('update_failed', None)
     assert is_error('merge_expired', 'whatever')
     assert is_error('deploy_finished', 'failure')
+    assert is_error('batch_callback_failed', 'batch not found')
     assert not is_error('deploy_finished', 'success')
     assert not is_error('build_started', None)
     assert not is_error('deploy_failure_alerted', None)

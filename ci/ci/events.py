@@ -57,6 +57,7 @@ class CIEvent(Enum):
 # Events that report something going wrong. A failed deploy is recorded as deploy_finished
 # with message 'failure', so error_condition() and is_error() count that too.
 ERROR_EVENTS = frozenset({
+    CIEvent.BATCH_CALLBACK_FAILED,
     CIEvent.MERGE_FAILED,
     CIEvent.MERGE_EXPIRED,
     CIEvent.BUILD_START_FAILED,

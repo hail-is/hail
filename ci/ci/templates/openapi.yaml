@@ -467,6 +467,9 @@ components:
         branch:
           type: string
           description: "Branch name (e.g. main)"
+        branch_fqn:
+          type: string
+          description: "Fully-qualified branch ref (e.g. hail-is/hail:main)."
         sha:
           type: string
           nullable: true
@@ -531,7 +534,7 @@ components:
               description: "The merge candidate, which is rebuilt against the current branch and bypasses the cap"
             queued:
               type: array
-              description: "Authorized, testable PRs with no build at all, in merge priority order"
+              description: "Authorized, testable PRs waiting for a build, in merge priority order: those with no build, plus the merge candidate when its build is against an older branch sha"
               items:
                 type: object
                 properties:
@@ -542,7 +545,7 @@ components:
                     description: "Why the PR needs a build, e.g. 'new commit 1a2b3c4d'"
         merge_queue:
           type: array
-          description: "PRs eligible to be the merge candidate, in merge priority order; the first is the merge candidate"
+          description: "PRs eligible to be the merge candidate, in merge priority order. The first is not necessarily the merge candidate, which is only chosen during an update; use merge_candidate for that."
           items:
             type: object
             properties:
@@ -588,6 +591,9 @@ components:
       properties:
         branch:
           type: string
+        branch_fqn:
+          type: string
+          description: "Fully-qualified branch ref (e.g. hail-is/hail:main)."
         updating:
           type: boolean
         update_started_ms:
@@ -656,6 +662,9 @@ components:
               properties:
                 branch:
                   type: string
+                branch_fqn:
+                  type: string
+                  description: "Fully-qualified branch ref (e.g. hail-is/hail:main)."
                 at_ms:
                   type: integer
                   format: int64

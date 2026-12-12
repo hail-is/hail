@@ -179,6 +179,7 @@ def test_latest_github_api_error():
     wb2.last_github_api_error = GitHubApiError(9, 'post status 2', 403, 'forbidden')
     assert latest_github_api_error([wb1, wb2]) == {
         'branch': 'main',
+        'branch_fqn': 'hail-is/hail:main',
         'at_ms': 9,
         'operation': 'post status 2',
         'status': 403,
