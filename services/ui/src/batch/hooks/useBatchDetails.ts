@@ -105,7 +105,8 @@ function errorText(e: unknown): string | null {
   return e == null ? null : e instanceof Error ? e.message : String(e);
 }
 
-export function useBatchDetails(basePath: string, batchId: string): UseBatchDetailsResult {
+// `jobsVisible`: whether the jobs list is on screen; it isn't polled while hidden.
+export function useBatchDetails(basePath: string, batchId: string, jobsVisible = true): UseBatchDetailsResult {
   const api = useMemo(() => createHailApi(basePath), [basePath]);
   const filterSyntax = useMemo(() => createJobListFilterSyntax(`${basePath}/swagger`), [basePath]);
   const queryClient = useQueryClient();
@@ -163,11 +164,11 @@ export function useBatchDetails(basePath: string, batchId: string): UseBatchDeta
   };
   const jobsQuery = useFillingJobListPage(api, batchId, tableParams, {
     pageSize: PAGE_SIZE,
-    refetchInterval: live ? REFRESH_INTERVAL_MS : false,
+    refetchInterval: live && jobsVisible ? REFRESH_INTERVAL_MS : false,
   });
   const countQuery = useJobListCount(
     api, batchId, { jobGroupIds: [0], recursive: true, filter },
-    { refetchInterval: live ? COUNT_REFRESH_INTERVAL_MS : false },
+    { refetchInterval: live && jobsVisible ? COUNT_REFRESH_INTERVAL_MS : false },
   );
 
   const { nextPage, previousPage } = jobsQuery;

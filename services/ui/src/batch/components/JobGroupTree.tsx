@@ -73,8 +73,22 @@ function GroupOwnJobs({ ctx, group }: { ctx: TreeContext; group: JobGroup }): JS
         {busy && <SpinnerIcon className="text-zinc-400" />}
       </p>
       <GroupJobList basePath={ctx.basePath} batchId={ctx.batchId} jobs={page.jobs} />
-      {(page.previousPage || page.nextPage) && (
+      {page.error && (
+        <p className="text-xs text-red-600 mt-1 flex items-center gap-2">
+          Error loading more jobs: {page.error instanceof Error ? page.error.message : String(page.error)}
+          <button type="button" onClick={page.rescan} className="text-sky-600 hover:underline">
+            Retry
+          </button>
+        </p>
+      )}
+      {/* A page that took several scan windows isn't polled, so it refreshes when asked. */}
+      {(page.previousPage || page.nextPage || (page.chunkCount > 1 && !page.filling)) && (
         <div className="mt-1 flex justify-end gap-2 text-xs">
+          {page.chunkCount > 1 && !page.filling && (
+            <button type="button" disabled={busy} onClick={page.rescan} className="text-sky-600 hover:underline disabled:opacity-50">
+              Refresh
+            </button>
+          )}
           {page.previousPage && (
             <button type="button" disabled={busy} onClick={() => { setStart(page.previousPage); }} className="text-sky-600 hover:underline disabled:opacity-50">
               Previous {GROUP_PAGE_SIZE}

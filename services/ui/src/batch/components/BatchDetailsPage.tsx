@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { batchQueryKeys } from '../../shared/batchApi';
 import type { Batch, JobListEntry, JobState } from '../../shared/batchApi';
 import { StateIcon, BatchStateIcon } from './StateIcon';
 import { CollapsibleItem } from './CollapsibleItem';
@@ -232,6 +234,7 @@ function ScanFooter({ progress, onStop }: { progress: ScanProgress; onStop: () =
 }
 
 export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
+  const [tab, setTab] = useState<JobsTab>('list');
   const {
     api,
     batch,
@@ -263,17 +266,25 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
     goToPreviousPage,
     cancelBatch,
     deleteBatch,
-  } = useBatchDetails(basePath, batchId);
+  } = useBatchDetails(basePath, batchId, tab === 'list');
+  const queryClient = useQueryClient();
 
   const [actionError, setActionError] = useState<string | null>(null);
   const [queryDirty, setQueryDirty] = useState(false);
   const [deleted, setDeleted] = useState(false);
   const [confirming, setConfirming] = useState<BatchAction | null>(null);
-  const [tab, setTab] = useState<JobsTab>('list');
   // A tab is mounted the first time it's opened and kept, so it keeps its state (search, expanded
   // groups) when hidden; hidden tabs don't poll.
   const [opened, setOpened] = useState<ReadonlySet<JobsTab>>(() => new Set(['list']));
   const openTab = (t: JobsTab) => {
+    // Hidden tabs don't poll, so a tab coming back into view fetches now rather than at its next poll.
+    if (t !== tab) {
+      // A group's own jobs are job-list queries too.
+      const prefixes = t === 'list'
+        ? [batchQueryKeys.jobListPrefix(batchId)]
+        : [batchQueryKeys.groupChildrenPrefix(batchId), batchQueryKeys.jobListPrefix(batchId)];
+      for (const queryKey of prefixes) void queryClient.invalidateQueries({ queryKey });
+    }
     setTab(t);
     setOpened((prev) => (prev.has(t) ? prev : new Set(prev).add(t)));
   };
@@ -395,7 +406,7 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
             </li>
 
             <CollapsibleItem title="Jobs" summary={batch.n_jobs} startOpen>
-              <JobStatusTable batch={batch} onSearch={setSearch} />
+              <JobStatusTable batch={batch} onSearch={(f) => { setSearch(f); openTab('list'); }} />
             </CollapsibleItem>
 
             {batch.attributes && Object.keys(batch.attributes).length > 0 && (
