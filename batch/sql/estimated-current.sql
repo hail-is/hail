@@ -303,7 +303,7 @@ CREATE TABLE IF NOT EXISTS `batch_updates` (
   `committed` BOOLEAN NOT NULL DEFAULT FALSE,
   `time_created` BIGINT NOT NULL,
   `time_committed` BIGINT,
-  PRIMARY KEY (`batch_id`, `update_id`, `start_job_group_id`, `start_job_id`),
+  PRIMARY KEY (`batch_id`, `update_id`),
   FOREIGN KEY (`batch_id`) REFERENCES batches(`id`)
 ) ENGINE = InnoDB;
 CREATE INDEX `batch_updates_committed` ON `batch_updates` (`batch_id`, `committed`);
