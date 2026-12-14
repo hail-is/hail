@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createCiApi } from '../../shared/ciApi';
 import type { CIEvent } from '../../shared/ciApi';
 import { DataTr, EmptyCell, Td, Th } from '../../shared/Table';
@@ -63,11 +63,16 @@ export function EventLog({
   const [cursor, setCursor] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  // Shown under the rows already loaded; Load more stays as the retry
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+  // Bumped by each first-page fetch, so a Load more begun before it can't append to the new rows
+  const generation = useRef(0);
   // Fixed at the first page's fetch so "Load more" pages use the same window.
   const [sinceMs, setSinceMs] = useState<number | undefined>(undefined);
 
   useEffect(() => {
     let cancelled = false;
+    generation.current += 1;
     const since = sinceWindowMs === undefined ? undefined : Date.now() - sinceWindowMs;
     api.getEvents({ targetBranch, pr, event, errorsOnly, includePrEvents, sinceMs: since, limit: pageSize })
       .then((r) => {
@@ -76,6 +81,7 @@ export function EventLog({
         setRows(r.rows);
         setCursor(r.cursor);
         setError(null);
+        setLoadMoreError(null);
       })
       .catch((e: unknown) => {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
@@ -85,14 +91,18 @@ export function EventLog({
 
   const loadMore = async () => {
     if (cursor === null) return;
+    const gen = generation.current;
     setLoadingMore(true);
     try {
       const r = await api.getEvents({ targetBranch, pr, event, errorsOnly, includePrEvents, sinceMs, cursor, limit: pageSize });
+      if (gen !== generation.current) return;
       setRows((prev) => [...(prev ?? []), ...r.rows]);
       setCursor(r.cursor);
+      setLoadMoreError(null);
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (gen === generation.current) setLoadMoreError(e instanceof Error ? e.message : String(e));
     } finally {
+      // Unconditional: the button is disabled while loading, so no newer Load more can be in flight
       setLoadingMore(false);
     }
   };
@@ -169,6 +179,7 @@ export function EventLog({
           {loadingMore ? 'Loading…' : 'Load more'}
         </button>
       )}
+      {loadMoreError && <p className="mt-1 text-sm text-red-600">Error loading more events: {loadMoreError}</p>}
     </div>
   );
 }

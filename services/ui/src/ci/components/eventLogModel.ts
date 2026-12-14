@@ -12,6 +12,9 @@ function sameGroup(a: CIEvent, b: CIEvent): boolean {
   return a.event === b.event
     && a.target_branch === b.target_branch
     && a.pr_number === b.pr_number
+    && a.namespace === b.namespace
+    && a.service === b.service
+    && a.username === b.username
     && a.message === b.message;
 }
 

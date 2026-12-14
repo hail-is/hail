@@ -42,6 +42,9 @@ describe('collapseRepeats', () => {
     ['message', { message: 'GitHub 503' }],
     ['pr', { pr_number: 15900 }],
     ['branch', { target_branch: 'hail-is/hail:other' }],
+    ['namespace', { namespace: 'pr-15900' }],
+    ['service', { service: 'batch' }],
+    ['user', { username: 'alice' }],
   ])('splits on a different %s', (_name, overrides) => {
     expect(collapseRepeats([ev(2), ev(1, overrides)])).toHaveLength(2);
   });
