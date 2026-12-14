@@ -67,6 +67,7 @@ export function StackStrip({ stack, prNumber, position, basePath, wbIndex }: {
   const listRef = useRef<HTMLDivElement>(null);
   const currentRef = useRef<HTMLDivElement>(null);
   const merged = stack.entries.filter((e) => e.state === 'MERGED').length;
+  const shownPosition = model.current?.position ?? position;
 
   // Scroll only the list, not the page (scrollIntoView would move the page too).
   useLayoutEffect(() => {
@@ -84,7 +85,7 @@ export function StackStrip({ stack, prNumber, position, basePath, wbIndex }: {
         </div>
         <div className="font-semibold text-zinc-800 break-words">{stack.name ?? 'Unnamed stack'}</div>
         <div className="text-xs text-zinc-500">
-          {model.current !== null ? `${model.current.position} of ${stack.size}` : `${stack.size} PRs`}
+          {shownPosition !== null ? `${shownPosition} of ${stack.size}` : `${stack.size} PRs`}
           {merged > 0 && ` · ${merged} merged`} · on {stack.base_ref_name}
         </div>
         {stack.doc_url !== null && (
