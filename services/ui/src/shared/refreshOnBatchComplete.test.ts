@@ -12,7 +12,7 @@ function job(id: number, state: JobState): JobListEntry {
 }
 
 describe('refreshJobsAfterCompletion', () => {
-  it('invalidates job lists, the block range and unfinished blocks, but not finished blocks, multi-window pages or other batches', async () => {
+  it('invalidates job lists, the block range and unfinished blocks, but not finished blocks or other batches', async () => {
     const client = createTestQueryClient();
     const params = { recursive: true };
     const keys = {
@@ -41,6 +41,6 @@ describe('refreshJobsAfterCompletion', () => {
     expect(invalidated(keys.finished)).toBe(false);
     expect(invalidated(keys.otherBatch)).toBe(false);
     expect(invalidated(keys.onePage)).toBe(true);
-    expect(invalidated(keys.multiWindowPage)).toBe(false);
+    expect(invalidated(keys.multiWindowPage)).toBe(true);
   });
 });

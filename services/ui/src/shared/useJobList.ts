@@ -89,6 +89,10 @@ export function useFillingJobListPage(
   // Stopping applies to the page it was pressed on; another page or filter scans afresh.
   const [stoppedKey, setStoppedKey] = useState<string | null>(null);
   const stopped = stoppedKey === keyHash;
+  // Forget a stop once the user leaves the page it was pressed on.
+  useEffect(() => {
+    setStoppedKey((k) => (k === keyHash ? k : null));
+  }, [keyHash]);
 
   const query = useInfiniteQuery({
     queryKey,
@@ -115,7 +119,7 @@ export function useFillingJobListPage(
   });
 
   const { hasNextPage, isFetching, isPlaceholderData, isError, fetchNextPage, dataUpdatedAt } = query;
-  const filling = hasNextPage && !isPlaceholderData && !stopped;
+  const filling = hasNextPage && !isPlaceholderData && !stopped && !isError;
   useEffect(() => {
     // fetchNextPage cancels a fetch in flight, so only start the next window once the last landed.
     // Keyed on dataUpdatedAt too: a window's fetching and landing can render as one update, leaving
