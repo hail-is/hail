@@ -118,7 +118,13 @@ def save_output(text):
 
 
 def output_saved_message(what, text):
-    path = save_output(text)
+    try:
+        path = save_output(text)
+    except OSError as e:
+        return (
+            f'{what} failed. Its output may contain secret data, so it is not shown '
+            f'(saving it to a file also failed: {e.strerror}).'
+        )
     return f'{what} failed. Its output may contain secret data, so it is not shown; see {path} (delete it when done).'
 
 
