@@ -144,7 +144,7 @@ export function JobGraphView({ jobs, groupTree, rootName, basePath, batchId }: {
   );
   const graph = nodes.length === 0
     ? <p className="p-4 text-sm text-zinc-400 italic">No jobs in this group.</p>
-    : <DagGraph nodes={nodes} edges={edges} onNodeClick={onNodeClick} />;
+    : <DagGraph key={selected} nodes={nodes} edges={edges} onNodeClick={onNodeClick} />;
 
   return (
     <div className="flex flex-col gap-2">
