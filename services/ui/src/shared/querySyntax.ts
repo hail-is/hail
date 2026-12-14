@@ -152,7 +152,13 @@ function leafToDraft(leaf: JobListFilterLeaf, fields: readonly QueryFieldConfig[
     if (leaf.op !== 'in') return null;
   } else if (typeof value !== 'string' && typeof value !== 'number') {
     return null;
+  } else if (value === '') {
+    // The builder drops a row with no value, which would silently clear this filter.
+    return null;
   }
+  // The builder trims what it sends, so a padded value or key would change on a round trip.
+  if (typeof value === 'string' && value !== value.trim()) return null;
+  if (leaf.key !== undefined && leaf.key !== leaf.key.trim()) return null;
   return {
     kind: 'structured',
     field: leaf.field,
