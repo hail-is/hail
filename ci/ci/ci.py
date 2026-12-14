@@ -69,6 +69,7 @@ from .github import (
     PR,
     WIP,
     FQBranch,
+    GitHubCallFailed,
     GitHubGraphQLError,
     MergeFailureBatch,
     Repo,
@@ -206,8 +207,11 @@ class WatchedBranchConfig(TypedDict):
 
 
 async def watched_branch_config(app: web.Application, wb: WatchedBranch, index: int) -> WatchedBranchConfig:
-    pr_configs = [await pr_config(app, pr) for pr in wb.prs.values()]
-    pr_configs += [stacked_pr_config(wb, pr) for pr in wb.stacked_prs.values()]
+    # Snapshot before awaiting: a PR can move between the two while pr_config awaits
+    prs = list(wb.prs.values())
+    stacked_prs = [pr for number, pr in wb.stacked_prs.items() if number not in wb.prs]
+    pr_configs = [await pr_config(app, pr) for pr in prs]
+    pr_configs += [stacked_pr_config(wb, pr) for pr in stacked_prs]
     # FIXME recent deploy history
     gh_status_names = {k for pr in pr_configs for k in pr['gh_statuses'].keys()}
     return {
@@ -1472,7 +1476,7 @@ async def api_watched_branch_pr(request: web.Request, _) -> web.Response:
         summary = await fetch_pr_summary(
             request.app[AppKeys.GH_CLIENT], wb.branch.repo.owner, wb.branch.repo.name, pr_number
         )
-    except (GitHubGraphQLError, gidgethub.HTTPException) as exc:
+    except (GitHubGraphQLError, GitHubCallFailed, gidgethub.HTTPException) as exc:
         log.exception('GitHub API error fetching PR %s', pr_number)
         raise web.HTTPBadGateway(text='GitHub API error') from exc
     except ClientError as exc:
@@ -1487,7 +1491,12 @@ async def api_watched_branch_pr(request: web.Request, _) -> web.Response:
         'merged': summary.merged,
         'merge_commit_sha': summary.merge_commit_sha,
         'stack_entry': stack_entry_json(summary.stack_position),
-        'stack': stack_json(summary.stack),
+        # a stack based on another branch isn't this branch's
+        'stack': (
+            stack_json(summary.stack)
+            if summary.stack is not None and summary.stack.base_ref_name == wb.branch.name
+            else None
+        ),
     })
 
 

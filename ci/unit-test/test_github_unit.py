@@ -1039,6 +1039,12 @@ def test_stack_parsed_from_graphql_with_entries_by_position():
     assert gh_pr(5).stack is None and gh_pr(5).stack_position is None
 
 
+def test_null_stack_entries_are_skipped():
+    node = stack_node([(1, 5, 'OPEN')])
+    node["entries"]["nodes"].append(None)
+    assert GitHubStack.from_graphql(node).entries == (StackEntry(1, 5, 'OPEN', 'PR 5'),)
+
+
 def test_upper_stack_members_are_open_entries_of_stacks_on_the_branch_not_targeting_it():
     on_main = stack([(1, 1, 'MERGED'), (2, 2, 'OPEN'), (3, 3, 'CLOSED'), (4, 4, 'OPEN'), (5, 5, 'OPEN')])
     on_release = stack([(1, 20, 'OPEN'), (2, 21, 'OPEN')], number=901, base='release')
@@ -1227,6 +1233,13 @@ async def test_pr_summary_of_a_missing_pr_is_none():
     response = summary_response(None)
     response["errors"] = [{"type": "NOT_FOUND", "path": ["repository", "pullRequest"], "message": "nope"}]
     assert await fetch_pr_summary(MockGH([response]), 'hail-is', 'hail', 7) is None
+
+
+async def test_pr_summary_nulled_for_another_reason_raises():
+    response = summary_response(None)
+    response["errors"] = [{"type": "SERVICE_UNAVAILABLE", "path": ["repository", "pullRequest"], "message": "timeout"}]
+    with pytest.raises(GitHubGraphQLError, match='timeout'):
+        await fetch_pr_summary(MockGH([response]), 'hail-is', 'hail', 7)
 
 
 # ── WatchedBranch._update ─────────────────────────────────────────────────────

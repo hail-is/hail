@@ -317,7 +317,7 @@ class GitHubStack(NamedTuple):
                             e['pullRequest']['title'],
                         )
                         for e in node['entries']['nodes']
-                        if e['pullRequest'] is not None
+                        if e is not None and e['pullRequest'] is not None
                     ),
                     key=lambda e: e.position,
                 )
@@ -1806,9 +1806,10 @@ class PrSummary(NamedTuple):
 
 
 async def fetch_pr_summary(gh: _GitHubGraphQL, owner: str, repo_name: str, number: int) -> Optional[PrSummary]:
-    """None if GitHub has no such PR. Raises GitHubGraphQLError if GitHub returned nothing at all."""
+    """None if GitHub has no such PR. Raises GitHubGraphQLError if GitHub returned nothing at all, or nulled the PR
+    for any reason other than not finding it."""
     cost = _GraphQLCost()
-    data, _ = await _graphql(
+    data, errors = await _graphql(
         gh,
         f"""
         repository(owner: "{owner}", name: "{repo_name}") {{
@@ -1826,6 +1827,10 @@ async def fetch_pr_summary(gh: _GitHubGraphQL, owner: str, repo_name: str, numbe
     )
     pr = (data.get("repository") or {}).get("pullRequest")
     if pr is None:
+        # e.g. a timeout, which must not read as the PR not existing
+        other_errors = sorted({e.get("message", str(e)) for e in errors if e.get("type") != "NOT_FOUND"})
+        if other_errors:
+            raise GitHubGraphQLError(f'PR {number} not returned: {other_errors}')
         return None
     stack = None
     if pr["stack"] is not None:
