@@ -1377,7 +1377,10 @@ async def _list_open_pr_numbers(
         numbers.extend(node["number"] for node in page["nodes"])
         if not page["pageInfo"]["hasNextPage"]:
             return numbers
-        cursor = page["pageInfo"]["endCursor"]
+        end_cursor = page["pageInfo"]["endCursor"]
+        if end_cursor is None or end_cursor == cursor:
+            raise GitHubGraphQLError(f'open PR listing has a next page but no new cursor: {end_cursor!r}')
+        cursor = end_cursor
 
 
 async def _fetch_pr_github_data(
@@ -1455,16 +1458,29 @@ async def _fetch_pr_github_data(
         while remaining:
             response = await _graphql(gh, build_query(remaining), cost, what=f'PR data for {list(remaining)}')
             repo_data = response.data["repository"]
-            pr_errors = {
-                e["path"][1]: e
-                for e in response.errors
-                if (e.get("path") or [])[:1] == ["repository"] and len(e["path"]) == 2
-            }
+            pr_errors: Dict[str, Dict[str, Any]] = {}
+            # Errors on a field below the PR, which GitHub nulls without failing the PR: reading the PR anyway would
+            # take e.g. a nulled `labels` or `reviewRequests` as empty
+            nested_pr_errors: Dict[str, Dict[str, Any]] = {}
+            for e in response.errors:
+                path = e.get("path") or []
+                if path[:1] == ["repository"] and len(path) == 2:
+                    pr_errors[path[1]] = e
+                elif path[:1] == ["repository"] and len(path) > 2:
+                    nested_pr_errors.setdefault(path[1], e)
 
             next_remaining: Dict[int, Optional[str]] = {}
             for pr_number, cursor in remaining.items():
                 pr_data = repo_data.get(f"pr_{pr_number}")
                 try:
+                    nested_error = nested_pr_errors.get(f"pr_{pr_number}")
+                    if pr_data is not None and nested_error is not None:
+                        reason = nested_error.get("message", str(nested_error))
+                        field = '.'.join(str(p) for p in nested_error["path"][2:])
+                        message = f"PR kept at its previous state: GitHub failed to return {field} ({reason})"
+                        log.warning(f'_fetch_pr_github_data: PR {pr_number} {message}')
+                        unexplained[pr_number] = UnreadablePrInfo(None, message)
+                        continue
                     if pr_data is None:
                         error = pr_errors.get(f"pr_{pr_number}")
                         if error is not None and error.get("type") in _UNREADABLE_PR_ERROR_TYPES:
@@ -1698,6 +1714,14 @@ class WatchedBranch(Code):
         if (
             self.pending_merge is not None
             and self.pending_merge.uuid is None
+            and self.pending_merge.pr_number not in self.prs
+        ):
+            # still open but unreadable: re-requesting the merge needs the PR, so wait until it can be read again
+            log.info(f'pending merge {self.branch.short_str()} {self.pending_merge.pr_number} unreadable; waiting')
+            return
+        if (
+            self.pending_merge is not None
+            and self.pending_merge.uuid is None
             and not self.prs[self.pending_merge.pr_number].is_mergeable()
         ):
             # checking a merge without a uuid means requesting it again, which is only right while the PR is mergeable
@@ -1852,8 +1876,9 @@ class WatchedBranch(Code):
                 pr.decrement_pr_metric()
         self.prs = new_prs
 
-        if self.pending_merge is not None and self.pending_merge.pr_number not in new_prs:
-            # the target sha fetched above may predate this PR's merge, so refetch it
+        if self.pending_merge is not None and self.pending_merge.pr_number not in fetched.numbers:
+            # Not when the PR is merely unreadable this update. The target sha fetched above may predate this PR's
+            # merge, so refetch it
             log.info(f'pending merge {self.branch.short_str()} {self.pending_merge.pr_number} no longer open')
             self.pending_merge = None
             self._target_merged()

@@ -18,6 +18,7 @@ from ci.github import (
     GitHubGraphQLError,
     GitHubPr,
     GraphQLRateLimit,
+    PendingMerge,
     Repo,
     Review,
     ReviewRequest,
@@ -695,6 +696,23 @@ async def test_pr_nulled_for_any_other_reason_is_unexplained(errors):
     assert fetched.unexplained[1].message.startswith('PR kept at its previous state: ')
 
 
+@pytest.mark.parametrize('field', ['labels', 'reviewRequests'])
+async def test_pr_with_an_error_below_it_is_unexplained_not_read(field):
+    response = graphql_response({1: pr_response('APPROVED', []), 2: pr_response('APPROVED', [])})
+    response["data"]["repository"]["pr_1"][field] = None
+    response["errors"] = [{"type": "SERVICE_UNAVAILABLE", "message": "timeout", "path": ["repository", "pr_1", field]}]
+    gh = MockGH([response])
+
+    with patch('ci.github.log'):
+        fetched = await _fetch_pr_github_data(gh, 'hail-is', 'hail', [1, 2])
+
+    assert list(fetched.prs) == [2]
+    assert fetched.unreadable == {}
+    assert fetched.unexplained[1].message == (
+        f'PR kept at its previous state: GitHub failed to return {field} (timeout)'
+    )
+
+
 async def test_pr_nulled_on_a_later_page_is_unexplained():
     gh = MockGH([
         graphql_response({1: pr_response('APPROVED', [check_run('a', 'SUCCESS')], has_next_page=True, end_cursor='c')}),
@@ -807,6 +825,17 @@ async def test_list_open_pr_numbers_retries_5xx():
     assert gh.call_count == 2
 
 
+@pytest.mark.parametrize('end_cursor', [None, 'c1'])
+async def test_list_open_pr_numbers_raises_when_the_cursor_does_not_advance(end_cursor):
+    stalled = list_response([2], end_cursor='c1')
+    stalled["data"]["repository"]["pullRequests"]["pageInfo"]["endCursor"] = end_cursor
+    first = list_response([3], end_cursor='c1') if end_cursor is not None else stalled
+    gh = MockGH([first, stalled] if end_cursor is not None else [stalled])
+
+    with pytest.raises(GitHubGraphQLError, match='no new cursor'):
+        await _list_open_pr_numbers(gh, 'hail-is', 'hail', 'main', _GraphQLCost())
+
+
 async def test_fetch_branch_prs_drops_prs_merged_or_retargeted_since_the_listing():
     gh = MockGH([
         list_response([4, 3, 2, 1]),
@@ -884,6 +913,38 @@ async def test_update_keeps_a_pr_github_nulled_and_updates_the_rest():
     assert wb.prs[2].title == 'new'
     assert record.call_args.args[1] == CIEvent.UPDATE_FAILED
     assert record.call_args.kwargs['pr_number'] == 1
+
+
+async def test_update_keeps_the_pending_merge_of_a_pr_that_is_open_but_unreadable():
+    wb = make_watched_branch()
+    with patch('ci.github.TRACKED_PRS'):
+        wb.prs[1] = PR.from_github(gh_pr(1, head_sha='sha-1'), wb)
+    pending = PendingMerge(1, None, 'sha-1', 'target-sha', requested_at_ms=0)
+    wb.pending_merge = pending
+
+    response = graphql_response({1: None})
+    response["errors"] = [null_pr_error(1, 'FORBIDDEN')]
+    replies = iter([list_response([1]), response])
+
+    gh = MagicMock(rate_limit=None)
+    gh.getitem = AsyncMock(return_value={'object': {'sha': 'target-sha'}})
+
+    async def post(_url, *, data):  # pylint: disable=unused-argument
+        return next(replies)
+
+    gh.post = post
+
+    with (
+        patch('ci.github.TRACKED_PRS'),
+        patch('ci.github.log'),
+        patch('ci.github.record_event', new_callable=AsyncMock),
+    ):
+        await wb._update_github(MagicMock(), gh)
+        assert not wb.prs
+        assert wb.pending_merge == pending
+
+        await wb.try_to_merge(MagicMock(), gh)  # can't re-request the merge without the PR, so waits
+        assert wb.pending_merge == pending
 
 
 # ── WatchedBranch._update ─────────────────────────────────────────────────────
