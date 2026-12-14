@@ -19,7 +19,7 @@ export function blockStarts(range: ScanRange): number[] {
   return Array.from({ length: last - first + 1 }, (_, i) => (first + i) * BLOCK_SIZE + 1);
 }
 
-function blockEnd(start: number): number {
+export function blockEnd(start: number): number {
   return start + BLOCK_SIZE - 1;
 }
 

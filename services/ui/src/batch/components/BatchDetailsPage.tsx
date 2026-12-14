@@ -283,7 +283,9 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
       // A group's own jobs are job-list queries too.
       const prefixes = t === 'list'
         ? [batchQueryKeys.jobListPrefix(batchId)]
-        : [batchQueryKeys.groupChildrenPrefix(batchId), batchQueryKeys.jobListPrefix(batchId)];
+        : t === 'timing'
+          ? [batchQueryKeys.jobListBlockPrefix(batchId)]
+          : [batchQueryKeys.groupChildrenPrefix(batchId), batchQueryKeys.jobListPrefix(batchId)];
       for (const queryKey of prefixes) void queryClient.invalidateQueries({ queryKey });
     }
     setTab(t);
