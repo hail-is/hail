@@ -91,14 +91,15 @@ terraform apply -var-file=hail-is/global.tfvars
 This updates the `hail-ci-0-1-github-oauth-token` Kubernetes secret with the new token
 value.
 
-To confirm, download the secret and check that GitHub reports the new token's expiration date:
+To confirm, check that GitHub reports the new token's expiration date. The token is piped
+into curl's stdin so that it never lands on disk or in a process's arguments:
 
 ```sh
-source devbin/functions.sh
-download-secret hail-ci-0-1-github-oauth-token   # pushd's into a temp dir
-curl -sI -H "Authorization: Bearer $(cat contents/oauth-token)" https://api.github.com/user \
+kubectl get secret hail-ci-0-1-github-oauth-token --namespace default -o jsonpath='{.data.oauth-token}' \
+  | base64 --decode \
+  | sed 's/^/Authorization: Bearer /' \
+  | curl -sI -H @- https://api.github.com/user \
   | grep -i github-authentication-token-expiration
-popd
 ```
 
 ## 4. Restart the CI Pod
