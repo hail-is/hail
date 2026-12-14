@@ -68,6 +68,17 @@ describe('matchesFilter', () => {
     expect(filtered('waiting-on-me', null)).toEqual([]);
   });
 
+  it('waiting on me includes an individual codeowner request for the viewer, unless already reviewed', () => {
+    const codeownerRequest = { reviewer: 'dave', is_team: false, as_code_owner: true, requested_at: null };
+    const onDave = pr({ number: 5, author: 'carol', review_requests: [codeownerRequest] });
+    expect(matchesFilter(onDave, 'waiting-on-me', 'dave')).toBe(true);
+    const approvedByDave = { ...onDave, reviews: [{ author: 'dave', state: 'APPROVED' }] };
+    expect(matchesFilter(approvedByDave, 'waiting-on-me', 'dave')).toBe(false);
+    expect(matchesFilter({ ...onDave, author: 'dave' }, 'waiting-on-me', 'dave')).toBe(false);
+    const teamNamedDave = pr({ number: 6, review_requests: [{ ...codeownerRequest, is_team: true }] });
+    expect(matchesFilter(teamNamedDave, 'waiting-on-me', 'dave')).toBe(false);
+  });
+
   it('my open requests is the viewer\'s PRs still waiting on someone', () => {
     expect(filtered('my-requests', 'alice')).toEqual([1]);
     expect(filtered('my-requests', 'carol')).toEqual([3, 4]);

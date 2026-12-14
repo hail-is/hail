@@ -20,6 +20,16 @@ function hasOpenRequest(pr: PrConfig): boolean {
   return waiting.length > 0 || codeowner.length > 0;
 }
 
+// Waited on directly, or by an individual codeowner request, with the same exclusions `reviewWait`
+// applies: not the author, and not someone who has already approved or requested changes.
+function waitingOn(pr: PrConfig, viewer: string): boolean {
+  const { waiting, codeowner } = reviewWait(pr);
+  if (waiting.includes(viewer)) return true;
+  const reviewed = viewer === pr.author
+    || pr.reviews.some((r) => r.author === viewer && (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED'));
+  return !reviewed && codeowner.some((r) => !r.is_team && r.reviewer === viewer);
+}
+
 export function matchesFilter(pr: PrConfig, filter: PrFilter, viewer: string | null): boolean {
   switch (filter) {
     case 'all':
@@ -27,7 +37,7 @@ export function matchesFilter(pr: PrConfig, filter: PrFilter, viewer: string | n
     case 'mine':
       return pr.author === viewer;
     case 'waiting-on-me':
-      return viewer !== null && reviewWait(pr).waiting.includes(viewer);
+      return viewer !== null && waitingOn(pr, viewer);
     case 'my-requests':
       return pr.author === viewer && hasOpenRequest(pr);
     case 'open-requests':
