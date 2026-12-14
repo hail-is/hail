@@ -199,7 +199,8 @@ function stageMark(cell: StageCell): JourneyMark {
 }
 
 // One mark per journey cell, left to right: CI, each GitHub status in `statusNames` (a PR
-// without that status skips it), Review 1, Review 2, Labels, Up to date, Merge.
+// without that status skips it, unless it has no status checks at all yet), Review 1, Review 2,
+// Labels, Up to date, Merge.
 export function journeyMarks(
   pr: PrConfig,
   statusNames: string[],
@@ -207,12 +208,13 @@ export function journeyMarks(
   nowMs: number,
 ): JourneyMark[] {
   const statuses = ghStatuses(pr);
+  const missingStatus: JourneyMark = (pr.merge_blockers ?? []).includes('no status checks reported') ? 'pending' : 'done';
   const optional = (cell: StageCell): StageCell => (cell.status === 'na' ? { ...cell, status: 'pass' } : cell);
   const cells: JourneyMark[] = [
     stateMark(pr.build_state),
     ...statusNames.map((name) => {
       const state = statuses.get(name) ?? '';
-      return state === '' ? 'done' : stateMark(state);
+      return state === '' ? missingStatus : stateMark(state);
     }),
     ...reviewSlots(pr).map((cell) => stageMark(optional(cell))),
     stageMark(labelsCell(pr)),

@@ -315,6 +315,11 @@ describe('journeyMarks', () => {
     expect(journeyMarks(failing, names, ready, now)).toEqual(['done', 'fail', 'todo', 'todo', 'todo', 'todo', 'todo', 'todo']);
   });
 
+  it('marks missing statuses as pending, not skipped, when no status checks are reported yet', () => {
+    const unchecked = pr({ gh_statuses: {}, merge_blockers: ['no status checks reported'] });
+    expect(journeyMarks(unchecked, names, ready, now).slice(0, 4)).toEqual(['done', 'pending', 'todo', 'todo']);
+  });
+
   it('marks a waiting cell as pending', () => {
     expect(journeyMarks(pr({ build_state: 'unauthorized' }), names, ready, now)[0]).toBe('pending');
     const unreviewed = pr({ review_state: 'pending', reviews: [], merge_blockers: ['not approved'] });
