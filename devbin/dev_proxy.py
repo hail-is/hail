@@ -215,7 +215,7 @@ async def ci_prs_redirect(_request: web.Request) -> web.Response:
 @routes.get('/ci/')
 @web_security_headers
 async def ci_index(request: web.Request) -> web.Response:
-    if request.cookies.get('hail_react_ui') == '1':
+    if request.cookies.get('hail_react_ui_trial') == '1':
         return await _render_html(request, 'ci', _FAKE_DEV_USERDATA, 'dashboard.html', {'use_tailwind': True})
     return await _render_html(request, 'ci', **await _proxy(request, 'ci'))
 

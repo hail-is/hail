@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   createCiApi,
@@ -426,7 +426,11 @@ function readAutoRefresh(): boolean {
   }
 }
 
-function DashboardPage({ basePath, batchBaseUrl }: { basePath: string; batchBaseUrl: string }): JSX.Element {
+function DashboardPage({ basePath, batchBaseUrl, reactUiCookieAttrs }: {
+  basePath: string;
+  batchBaseUrl: string;
+  reactUiCookieAttrs: string;
+}): JSX.Element {
   const [api] = useState(() => createCiApi(basePath));
   const [isOperator] = useState(() => hasPermission('read_deployed_system_state'));
   const [canManage] = useState(() => hasPermission('manage_ci'));
@@ -457,21 +461,28 @@ function DashboardPage({ basePath, batchBaseUrl }: { basePath: string; batchBase
     return () => { cancelled = true; };
   }, [api]);
 
+  // Only the latest refresh writes state, so a slow older response can't land after a newer one
+  const refreshSeq = useRef(0);
   const refresh = useCallback(async (isRefresh: boolean) => {
+    const seq = ++refreshSeq.current;
+    const isLatest = () => seq === refreshSeq.current;
     if (isRefresh) setRefreshing(true);
     try {
       const [devStatus, opStatus] = await Promise.all([
         api.getDeveloperStatus(),
         isOperator ? api.getOperatorStatus() : Promise.resolve(null),
       ]);
+      if (!isLatest()) return;
       setDev(devStatus);
       setOp(opStatus);
       setError(null);
     } catch (e: unknown) {
-      setError(errorMessage(e));
+      if (isLatest()) setError(errorMessage(e));
     } finally {
-      setCountdownKey((k) => k + 1);
-      if (isRefresh) setRefreshing(false);
+      if (isLatest()) {
+        setCountdownKey((k) => k + 1);
+        if (isRefresh) setRefreshing(false);
+      }
     }
   }, [api, isOperator]);
 
@@ -551,7 +562,7 @@ function DashboardPage({ basePath, batchBaseUrl }: { basePath: string; batchBase
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-xl font-light text-zinc-800">CI</h1>
-          <button type="button" onClick={disableReactUi} className="text-sm text-sky-600 hover:underline cursor-pointer">
+          <button type="button" onClick={() => { disableReactUi(reactUiCookieAttrs); }} className="text-sm text-sky-600 hover:underline cursor-pointer">
             Back to classic layout
           </button>
         </div>
@@ -574,5 +585,8 @@ const container = document.getElementById('ci-dashboard-root');
 if (container) {
   const basePath = container.dataset.basePath ?? '';
   const batchBaseUrl = container.dataset.batchBaseUrl ?? '';
-  createRoot(container).render(<DashboardPage basePath={basePath} batchBaseUrl={batchBaseUrl} />);
+  const reactUiCookieAttrs = container.dataset.reactUiCookieAttrs ?? '';
+  createRoot(container).render(
+    <DashboardPage basePath={basePath} batchBaseUrl={batchBaseUrl} reactUiCookieAttrs={reactUiCookieAttrs} />,
+  );
 }
