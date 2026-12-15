@@ -1,5 +1,6 @@
 package is.hail.backend.spark
 
+import is.hail.HailFeatureFlags
 import is.hail.annotations._
 import is.hail.backend._
 import is.hail.backend.Backend.PartitionFn
@@ -67,10 +68,6 @@ class SparkTaskContext private[spark] (ctx: TaskContext) extends HailTaskContext
 }
 
 object SparkBackend extends Logging {
-  object Flags {
-    val MaxStageParallelism = "spark_max_stage_parallelism"
-  }
-
   // From https://github.com/hail-is/hail/issues/14580 :
   //   IR can get quite big, especially as it can contain an arbitrary
   //   amount of encoded literals from the user's python session. This
@@ -266,7 +263,7 @@ class SparkBackend(val spark: SparkSession) extends Backend with Logging {
           None
 
         val maxStageParallelism =
-          ctx.flags.get(SparkBackend.Flags.MaxStageParallelism).toInt
+          ctx.flags.get(HailFeatureFlags.SparkBackend.MaxStageParallelism).toInt
 
         sc.setJobGroup(stageIdentifier, "", interruptOnCancel = true)
         try {
@@ -352,7 +349,7 @@ class SparkBackend(val spark: SparkSession) extends Backend with Logging {
       Validate(ir0)
       val ir = NormalizeNames()(ctx, ir0)
 
-      if (ctx.flags.isDefined(ExecutionCache.Flags.UseFastRestarts))
+      if (ctx.flags.isDefined(HailFeatureFlags.ExecutionCache.UseFastRestarts))
         ctx.irMetadata.semhash = SemanticHash(ctx, ir)
 
       try {

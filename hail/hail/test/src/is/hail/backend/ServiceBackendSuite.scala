@@ -1,7 +1,7 @@
 package is.hail.backend
 
+import is.hail.HailFeatureFlags.ExecutionCache.UseFastRestarts
 import is.hail.ParameterizedTest
-import is.hail.backend.ExecutionCache.Flags.UseFastRestarts
 import is.hail.backend.service.{BatchJobConfig, ServiceBackend, WireProtocol}
 import is.hail.collection.FastSeq
 import is.hail.services._

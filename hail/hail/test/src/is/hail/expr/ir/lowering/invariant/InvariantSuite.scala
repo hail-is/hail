@@ -1,12 +1,12 @@
 package is.hail.expr.ir.lowering.invariant
 
+import is.hail.HailFeatureFlags.Invariant.StrictInvariants
 import is.hail.ParameterizedTest
 import is.hail.TestUtils.intercept
 import is.hail.backend.ExecuteContext
 import is.hail.collection.FastSeq
 import is.hail.expr.ir.{Memoized => M, _}
 import is.hail.expr.ir.defs._
-import is.hail.expr.ir.lowering.invariant.Flags.StrictInvariants
 import is.hail.types.virtual._
 
 import org.junit.jupiter.api.Assertions.assertThrows

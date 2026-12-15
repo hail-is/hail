@@ -1,5 +1,6 @@
 package is.hail.backend.local
 
+import is.hail.HailFeatureFlags
 import is.hail.backend._
 import is.hail.backend.Backend.PartitionFn
 import is.hail.expr.Validate
@@ -119,7 +120,7 @@ object LocalBackend extends Backend with Logging {
 
       val queryID = Backend.nextID()
       logger.info(s"starting execution of query $queryID of initial size ${IRSize(ir)}")
-      if (ctx.flags.isDefined(ExecutionCache.Flags.UseFastRestarts))
+      if (ctx.flags.isDefined(HailFeatureFlags.ExecutionCache.UseFastRestarts))
         ctx.irMetadata.semhash = SemanticHash(ctx, ir)
 
       val res = _jvmLowerAndExecute(ctx, ir)

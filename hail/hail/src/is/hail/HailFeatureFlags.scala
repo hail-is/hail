@@ -1,17 +1,40 @@
 package is.hail
 
-import is.hail.backend.ExecutionCache
-import is.hail.backend.service.ServiceBackend
-import is.hail.backend.spark.SparkBackend
-import is.hail.expr.ir.agg
-import is.hail.expr.ir.lowering.{invariant, Optimize}
-import is.hail.types.encoded.EType
-
 import scala.collection.mutable
 
 import org.json4s.JsonAST.{JArray, JObject, JString}
 
 object HailFeatureFlags {
+  object Agg {
+    val BranchingFactor = "branching_factor"
+  }
+
+  object EType {
+    val UseUnstableEncodings = "use_unstable_encodings"
+  }
+
+  object ExecutionCache {
+    val UseFastRestarts = "use_fast_restarts"
+    val Cachedir = "cachedir"
+  }
+
+  object Invariant {
+    val StrictInvariants = "strict_invariants"
+  }
+
+  object Optimize {
+    val MaxOptimizerIterations: String = "max_optimizer_iterations"
+    val Optimize: String = "optimize"
+  }
+
+  object ServiceBackend {
+    val UseAsyncProfiler = "profile"
+  }
+
+  object SparkBackend {
+    val MaxStageParallelism = "spark_max_stage_parallelism"
+  }
+
   val defaults = Map[String, (String, String)](
     // Must match _flags_env_vars_and_defaults in hail/backend/backend.py
     //
@@ -36,16 +59,16 @@ object HailFeatureFlags {
     ("use_new_shuffle", ("HAIL_USE_NEW_SHUFFLE" -> null)),
     ("use_ssa_logs", "HAIL_USE_SSA_LOGS" -> "1"),
     ("write_ir_files", ("HAIL_WRITE_IR_FILES" -> null)),
-    (agg.Flags.BranchingFactor, "HAIL_BRANCHING_FACTOR" -> null),
-    (EType.Flags.UseUnstableEncodings, EType.Flags.UseUnstableEncodingsVar -> null),
-    (ExecutionCache.Flags.Cachedir, "HAIL_CACHE_DIR" -> null),
-    (ExecutionCache.Flags.UseFastRestarts, "HAIL_USE_FAST_RESTARTS" -> null),
-    (invariant.Flags.StrictInvariants, "HAIL_STRICT_INVARIANTS" -> null),
-    (Optimize.Flags.MaxOptimizerIterations, "HAIL_OPTIMIZER_ITERATIONS" -> null),
-    (Optimize.Flags.Optimize, "HAIL_QUERY_OPTIMIZE" -> "1"),
-    (ServiceBackend.Flags.UseAsyncProfiler, "HAIL_PROFILE" -> null),
+    (Agg.BranchingFactor, "HAIL_BRANCHING_FACTOR" -> null),
+    (EType.UseUnstableEncodings, "HAIL_DEV_USE_UNSTABLE_ENCODINGS" -> null),
+    (ExecutionCache.Cachedir, "HAIL_CACHE_DIR" -> null),
+    (ExecutionCache.UseFastRestarts, "HAIL_USE_FAST_RESTARTS" -> null),
+    (Invariant.StrictInvariants, "HAIL_STRICT_INVARIANTS" -> null),
+    (Optimize.MaxOptimizerIterations, "HAIL_OPTIMIZER_ITERATIONS" -> null),
+    (Optimize.Optimize, "HAIL_QUERY_OPTIMIZE" -> "1"),
+    (ServiceBackend.UseAsyncProfiler, "HAIL_PROFILE" -> null),
     (
-      SparkBackend.Flags.MaxStageParallelism,
+      SparkBackend.MaxStageParallelism,
       "HAIL_SPARK_MAX_STAGE_PARALLELISM" -> Integer.MAX_VALUE.toString,
     ),
   )

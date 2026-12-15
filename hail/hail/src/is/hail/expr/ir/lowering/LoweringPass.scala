@@ -1,5 +1,6 @@
 package is.hail.expr.ir.lowering
 
+import is.hail.HailFeatureFlags
 import is.hail.backend.ExecuteContext
 import is.hail.collection.FastSeq
 import is.hail.expr.ir._
@@ -48,7 +49,7 @@ case class OptimizePass(_context: String) extends LoweringPass {
   override def after: Invariant = LowerableIR
 
   override def apply(ctx: ExecuteContext, ir: BaseIR): BaseIR =
-    if (ctx.flags.isDefined(Optimize.Flags.Optimize)) super.apply(ctx, ir)
+    if (ctx.flags.isDefined(HailFeatureFlags.Optimize.Optimize)) super.apply(ctx, ir)
     else ir
 
   override def transform(ctx: ExecuteContext, ir: BaseIR): BaseIR = Optimize(ctx, ir)

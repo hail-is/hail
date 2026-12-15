@@ -1,5 +1,6 @@
 package is.hail
 
+import is.hail.HailFeatureFlags.Invariant.StrictInvariants
 import is.hail.annotations.{Region, RegionPool}
 import is.hail.asm4s.HailClassLoader
 import is.hail.backend.{
@@ -10,7 +11,6 @@ import is.hail.backend.spark.SparkBackend
 import is.hail.collection.ImmutableMap
 import is.hail.expr.ir.functions.IRFunctionRegistry
 import is.hail.expr.ir.lowering.IrMetadata
-import is.hail.expr.ir.lowering.invariant.Flags.StrictInvariants
 import is.hail.io.fs.{FS, HadoopFS}
 import is.hail.io.reference.RgAttachments
 import is.hail.rvd.RVD

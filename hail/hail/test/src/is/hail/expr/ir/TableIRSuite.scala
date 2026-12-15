@@ -1,6 +1,6 @@
 package is.hail.expr.ir
 
-import is.hail.{ExecStrategy, ParameterizedTest}
+import is.hail.{ExecStrategy, HailFeatureFlags, ParameterizedTest}
 import is.hail.ExecStrategy.ExecStrategy
 import is.hail.TestUtils._
 import is.hail.annotations.{RowSeq, SafeNDArray}
@@ -1279,8 +1279,9 @@ class TableIRSuite {
         .collect
         .get("rows")
 
-    ctx.local(flags = ctx.flags + (agg.Flags.BranchingFactor -> bFactor.toString)) { implicit ctx =>
-      assertEvalsTo(ir, ArraySeq(RowSeq(ArraySeq()), RowSeq(ArraySeq(0)), RowSeq(ArraySeq(0, 1))))
+    ctx.local(flags = ctx.flags + (HailFeatureFlags.Agg.BranchingFactor -> bFactor.toString)) {
+      implicit ctx =>
+        assertEvalsTo(ir, ArraySeq(RowSeq(ArraySeq()), RowSeq(ArraySeq(0)), RowSeq(ArraySeq(0, 1))))
     }
   }
 
