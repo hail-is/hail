@@ -158,6 +158,13 @@ spec:
           secret:
             optional: false
             secretName: ssl-config-grafana
+        - name: ssl-config-grafana-ca
+          secret:
+            optional: false
+            secretName: ssl-config-grafana
+            items:
+              - key: grafana-outgoing.pem
+                path: grafana-outgoing.pem
         - name: grafana-tokens
           secret:
             secretName: grafana-tokens
@@ -229,7 +236,7 @@ spec:
           - mountPath: /gsa-key
             name: grafana-gsa-key
           - mountPath: /ssl-config
-            name: ssl-config-grafana
+            name: ssl-config-grafana-ca
             readOnly: true
          resources:
            requests:
