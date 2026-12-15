@@ -1,6 +1,6 @@
 import asyncio
 import os
-from typing import AsyncIterator, Tuple
+from typing import AsyncIterator, Iterator, Tuple
 
 import pytest
 
@@ -11,12 +11,14 @@ from hailtop.utils import secret_alnum_string
 
 
 @pytest.fixture(scope="session")
-async def service_backend() -> AsyncIterator[ServiceBackend]:
+def service_backend() -> Iterator[ServiceBackend]:
+    # Tests drive the backend through blocking calls, which open its connections on the Hail event loop, so it must
+    # be closed there too rather than on pytest's loop.
     sb = ServiceBackend()
     try:
         yield sb
     finally:
-        await sb.async_close()
+        sb.close()
 
 
 @pytest.fixture(scope="session")

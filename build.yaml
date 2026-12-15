@@ -3847,6 +3847,7 @@ steps:
               --durations=50 \
               --timeout=360 \
               --ignore=test/hailtop/inter_cloud \
+              --ignore=test/hailtop/hailctl/dataproc \
               -k 'not (qob or query_on_batch)' \
               test/hailtop
     inputs:
@@ -3870,7 +3871,7 @@ steps:
       - hailtop_dev_image
       - deploy_batch
   - kind: runImage
-    name: test_hailtop_python_qob
+    name: test_hailtop_python_with_hail
     scopes:
       - test
       - dev
@@ -3878,7 +3879,7 @@ steps:
       memory: standard
       cpu: '0.25'
     image:
-      valueFrom: hailtop_dev_image.image
+      valueFrom: hail_dev_image.image
     script: |
       cd /io
       set -ex
@@ -3909,8 +3910,11 @@ steps:
               --instafail \
               --durations=50 \
               --timeout=360 \
-              -k 'qob or query_on_batch' \
-              test/hailtop/batch
+              test/hailtop/batch/test_batch_service_backend.py::test_submit_sequential_qob_pipelines \
+              test/hailtop/batch/test_batch_service_backend.py::test_race_qob_pipelines \
+              test/hailtop/batch/test_batch_service_backend.py::test_race_local_qob_pipelines \
+              test/hailtop/batch/test_python_job_in_service.py::test_query_on_batch_in_batch \
+              test/hailtop/hailctl/dataproc
     inputs:
       - from: /repo/hail/python/pytest.ini
         to: /io/pytest.ini
@@ -3930,7 +3934,7 @@ steps:
       - create_deploy_config
       - create_accounts
       - default_ns
-      - hailtop_dev_image
+      - hail_dev_image
       - deploy_batch
       - upload_query_jar
       - upload_spark_jars
@@ -4534,7 +4538,7 @@ steps:
       - test_hail_java
       - test_hail_python
       - test_hailtop_python
-      - test_hailtop_python_qob
+      - test_hailtop_python_with_hail
       - test_hail_python_local_backend
       - test_hail_python_service_backend_gcp
       - test_hail_python_service_backend_gcp_vep
@@ -4632,7 +4636,7 @@ steps:
       - test_batch_hadoop_credentials
       - test_ci
       - test_hailtop_python
-      - test_hailtop_python_qob
+      - test_hailtop_python_with_hail
       - test_hail_python_service_backend_gcp
       - test_hail_python_service_backend_gcp_vep
       - test_hail_python_service_backend_gcp_fs
@@ -4727,7 +4731,7 @@ steps:
       - test_batch
       - test_ci
       - test_hailtop_python
-      - test_hailtop_python_qob
+      - test_hailtop_python_with_hail
       - test_hail_python_service_backend_gcp
       - test_hail_python_service_backend_gcp_vep
       - test_hail_python_service_backend_gcp_fs
