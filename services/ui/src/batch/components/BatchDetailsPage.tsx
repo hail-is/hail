@@ -189,11 +189,13 @@ const TABS: readonly (readonly [JobsTab, string])[] = [['list', 'Jobs'], ['group
 
 function TabBar({ tab, onChange }: { tab: JobsTab; onChange: (_t: JobsTab) => void }): JSX.Element {
   return (
-    <div className="flex gap-4 mb-4 border-b border-zinc-200 text-sm">
+    <div role="tablist" className="flex gap-4 mb-4 border-b border-zinc-200 text-sm">
       {TABS.map(([t, label]) => (
         <button
           key={t}
           type="button"
+          role="tab"
+          aria-selected={tab === t}
           onClick={() => { onChange(t); }}
           className={`pb-1.5 -mb-px border-b-2 cursor-pointer ${
             tab === t ? 'border-sky-600 text-sky-700 font-medium' : 'border-transparent text-zinc-500 hover:text-zinc-700'
