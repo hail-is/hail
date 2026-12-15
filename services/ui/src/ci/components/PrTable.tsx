@@ -225,9 +225,13 @@ function StackEntryRow({ entry, columns, repo, basePath, wbIndex }: {
         </a>
       </td>
       <td className={td} colSpan={columns - 1}>
-        <a href={`${basePath}/watched_branches/${wbIndex}/pr/${entry.number}`} title="CI details" className="hover:underline">
-          {entry.state.toLowerCase()}
-        </a>
+        {entry.state === 'OPEN' ? (
+          entry.state.toLowerCase()
+        ) : (
+          <a href={`${basePath}/watched_branches/${wbIndex}/pr/${entry.number}`} title="CI details" className="hover:underline">
+            {entry.state.toLowerCase()}
+          </a>
+        )}
       </td>
     </tr>
   );
@@ -288,7 +292,7 @@ function StackSummaryRow({ stack, rows, matchCount, statusNames, branchStatus, n
             {stack.name ?? 'Unnamed stack'}
           </button>
           <span className="text-xs text-zinc-500">
-            {plural(stack.entries.length, 'PR')}{merged > 0 && ` · ${merged} merged`}
+            {plural(stack.size, 'PR')}{merged > 0 && ` · ${merged}${stack.entries.length < stack.size ? '+' : ''} merged`}
           </span>
           {matchCount !== null && <span className="text-xs text-sky-700">{plural(matchCount, 'match', 'matches')}</span>}
           {stack.doc_url !== null && (
