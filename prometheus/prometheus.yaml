@@ -191,10 +191,10 @@ data:
          action: replace
          target_label: kubernetes_pod_name
        # Envoy exports tens of thousands of series per scrape; keep only request
-       # rates, status codes, latency and rate limiting.
+       # rates, status codes, latency, rate limiting and certificate health.
        metric_relabel_configs:
        - source_labels: [__name__]
-         regex: envoy_(cluster_upstream_rq_(xx|total|timeout|retry|time_bucket|time_sum|time_count)|http_downstream_rq_(xx|total|time_bucket|time_sum|time_count)|http_local_rate_limit_.*)
+         regex: envoy_(cluster_upstream_rq_(xx|total|timeout|retry|time_bucket|time_sum|time_count)|http_downstream_rq_(xx|total|time_bucket|time_sum|time_count)|http_local_rate_limit_.*|server_days_until_first_cert_expiring|sds_letsencrypt_key_rotation_failed)
          action: keep
      - job_name: "prometheus"
        static_configs:
