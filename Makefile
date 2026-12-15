@@ -178,7 +178,7 @@ hailgenetics-hail-image: hail-ubuntu-image docker/hailgenetics/hail/Dockerfile d
 
 hail-dev-image: hailgenetics-hail-image hail/python/dev/pinned-requirements.txt
 	./docker-build.sh . docker/Dockerfile.hail-dev $(IMAGE_NAME) \
-		--build-arg HAIL_IMAGE=$(shell cat $<)
+		--build-arg BASE_IMAGE=$(shell cat $<)
 	echo $(IMAGE_NAME) > $@
 
 hail-0.1-docs-5a6778710097.tar.gz:

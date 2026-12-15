@@ -276,8 +276,16 @@ steps:
       cpu: "2"
       memory: standard
     inputs:
-      - from: /repo/ci
-        to: /io/repo/ci
+      - from: /repo/ci/Dockerfile.ci-utils
+        to: /io/repo/ci/Dockerfile.ci-utils
+      - from: /repo/ci/ci-utils
+        to: /io/repo/ci/ci-utils
+      - from: /repo/ci/jinja2_render.py
+        to: /io/repo/ci/jinja2_render.py
+      - from: /repo/ci/wait-for.py
+        to: /io/repo/ci/wait-for.py
+      - from: /repo/ci/create_database.py
+        to: /io/repo/ci/create_database.py
       - from: /repo/hail/python/setup-hailtop.py
         to: /io/repo/hail/python/setup-hailtop.py
       - from: /repo/hail/python/MANIFEST.in
@@ -810,8 +818,10 @@ steps:
     contextPath: /io/repo/ci
     publishAs: hail-buildkit
     inputs:
-      - from: /repo/ci
-        to: /io/repo/ci
+      - from: /repo/ci/buildkit
+        to: /io/repo/ci/buildkit
+      - from: /repo/ci/jinja2_render.py
+        to: /io/repo/ci/jinja2_render.py
     dependsOn:
       - merge_code
       - copy_third_party_images
@@ -1116,8 +1126,8 @@ steps:
       sh mill --no-daemon palantirformat --check
       sh mill --no-daemon assembly
     inputs:
-      - from: /repo/batch
-        to: /io/batch
+      - from: /repo/batch/jvm-entryway
+        to: /io/batch/jvm-entryway
     outputs:
       - from: /io/batch/jvm-entryway/out/assembly.dest/out.jar
         to: /jvm-entryway.jar
@@ -1694,6 +1704,10 @@ steps:
     dockerFile: /io/repo/docker/Dockerfile.hail-dev
     contextPath: /io/repo
     publishAs: hail-dev
+    buildArgs:
+      - name: BASE_IMAGE
+        value:
+          valueFrom: hailgenetics_hail_image.image
     inputs:
       - from: /repo/docker/Dockerfile.hail-dev
         to: /io/repo/docker/Dockerfile.hail-dev
@@ -1701,6 +1715,23 @@ steps:
         to: /io/repo/hail/python/dev/pinned-requirements.txt
     dependsOn:
       - hailgenetics_hail_image
+      - merge_code
+  - kind: buildImage2
+    name: hailtop_dev_image
+    dockerFile: /io/repo/docker/Dockerfile.hail-dev
+    contextPath: /io/repo
+    publishAs: hailtop-dev
+    buildArgs:
+      - name: BASE_IMAGE
+        value:
+          valueFrom: hailgenetics_hailtop_image.image
+    inputs:
+      - from: /repo/docker/Dockerfile.hail-dev
+        to: /io/repo/docker/Dockerfile.hail-dev
+      - from: /repo/hail/python/dev/pinned-requirements.txt
+        to: /io/repo/hail/python/dev/pinned-requirements.txt
+    dependsOn:
+      - hailgenetics_hailtop_image
       - merge_code
   - kind: buildImage2
     name: hail_linting_image
@@ -2093,7 +2124,7 @@ steps:
       memory: standard
       cpu: '0.25'
     image:
-      valueFrom: hail_dev_image.image
+      valueFrom: hailtop_dev_image.image
     script: |
       set -ex
       export GOOGLE_APPLICATION_CREDENTIALS=/test-dev-gsa-key/key.json
@@ -2120,7 +2151,7 @@ steps:
       - from: /repo/monitoring/test
         to: /io/monitoring/test
     dependsOn:
-      - hail_dev_image
+      - hailtop_dev_image
       - create_deploy_config
       - create_accounts
       - default_ns
@@ -3145,7 +3176,6 @@ steps:
       export DOCKER_PREFIX="{{ global.docker_prefix }}"
       export DOCKER_ROOT_IMAGE="{{ global.docker_root_image }}"
       export HAIL_GENETICS_HAILTOP_IMAGE="{{ hailgenetics_hailtop_image.image }}"
-      export HAIL_GENETICS_HAIL_IMAGE="{{ hailgenetics_hail_image.image }}"
       export HAIL_TOKEN="{{ token }}"
       export HAIL_CLOUD="{{ global.cloud }}"
       export HAIL_PRODUCTION_DOMAIN="{{ global.domain }}"
@@ -3166,6 +3196,7 @@ steps:
               --log-date-format="%Y-%m-%dT%H:%M:%S" \
               --log-format="%(asctime)s %(levelname)s %(name)s %(filename)s:%(lineno)d:%(funcName)s %(message)s" \
               --timeout=360 \
+              -k 'not test_hadoop_can_use_cloud_credentials' \
               /io/test/test_batch.py \
               /io/test/test_accounts.py \
               /io/test/test_aioclient.py \
@@ -3194,7 +3225,6 @@ steps:
       - deploy_batch
       - batch_image
       - ci_utils_image
-      - hailgenetics_hail_image
       - hailgenetics_hailtop_image
       - netcat_ubuntu_image
       - volume_image
@@ -3326,7 +3356,6 @@ steps:
       export DOCKER_PREFIX="{{ global.docker_prefix }}"
       export DOCKER_ROOT_IMAGE="{{ global.docker_root_image }}"
       export HAIL_GENETICS_HAILTOP_IMAGE="{{ hailgenetics_hailtop_image.image }}"
-      export HAIL_GENETICS_HAIL_IMAGE="{{ hailgenetics_hail_image.image }}"
       export HAIL_TOKEN="{{ token }}"
       export HAIL_CLOUD="{{ global.cloud }}"
       export HAIL_PRODUCTION_DOMAIN="{{ global.domain }}"
@@ -3371,12 +3400,68 @@ steps:
       - deploy_batch
       - batch_image
       - ci_utils_image
-      - hailgenetics_hail_image
       - hailgenetics_hailtop_image
       - netcat_ubuntu_image
       - volume_image
       - workdir_image
       - hail_ubuntu_image
+  - kind: runImage
+    name: test_batch_hadoop_credentials
+    scopes:
+      - test
+      - dev
+    image:
+      valueFrom: batch_image.image
+    script: |
+      set -ex
+
+      # Use the test identity's credentials instead of CI's
+      export GOOGLE_APPLICATION_CREDENTIALS=/test-gsa-key/key.json
+
+      export HAIL_DEFAULT_NAMESPACE={{ default_ns.name }}
+      export DOCKER_PREFIX="{{ global.docker_prefix }}"
+      export DOCKER_ROOT_IMAGE="{{ global.docker_root_image }}"
+      export HAIL_GENETICS_HAIL_IMAGE="{{ hailgenetics_hail_image.image }}"
+      export HAIL_TOKEN="{{ token }}"
+      export HAIL_CLOUD="{{ global.cloud }}"
+      export HAIL_BATCH_REMOTE_TMPDIR="{{ global.test_storage_uri }}/test_batch/{{ token }}/"
+
+      hail-pip-install -r /io/dev-requirements.txt
+
+      python3 -m pytest \
+              --color=yes \
+              -Werror:::hail -Werror:::hailtop -Werror::ResourceWarning \
+              --log-cli-level=INFO \
+              -s \
+              -r A \
+              -vv \
+              --instafail \
+              --durations=50 \
+              --log-date-format="%Y-%m-%dT%H:%M:%S" \
+              --log-format="%(asctime)s %(levelname)s %(name)s %(filename)s:%(lineno)d:%(funcName)s %(message)s" \
+              --timeout=360 \
+              /io/test/test_batch.py::test_hadoop_can_use_cloud_credentials
+    inputs:
+      - from: /repo/batch/test
+        to: /io/test
+      - from: /repo/hail/python/dev/pinned-requirements.txt
+        to: /io/dev-requirements.txt
+    timeout: 900
+    secrets:
+      - name: test-gsa-key
+        namespace:
+          valueFrom: default_ns.name
+        mountPath: /test-gsa-key
+    clouds:
+      - gcp
+    dependsOn:
+      - create_deploy_config
+      - create_accounts
+      - default_ns
+      - merge_code
+      - deploy_batch
+      - batch_image
+      - hailgenetics_hail_image
   - kind: runImage
     name: test_auth
     scopes:
@@ -3676,7 +3761,7 @@ steps:
       memory: standard
       cpu: '0.25'
     image:
-      valueFrom: hail_dev_image.image
+      valueFrom: hailtop_dev_image.image
     script: |
       set -ex
       export ORGANIZATION=hail-ci-test
@@ -3714,7 +3799,7 @@ steps:
       - default_ns
       - create_certs
       - deploy_ci
-      - hail_dev_image
+      - hailtop_dev_image
       - create_ci_test_repo
   - kind: runImage
     name: test_hailtop_python
@@ -3886,7 +3971,7 @@ steps:
       memory: standard
       cpu: '0.25'
     image:
-      valueFrom: hail_dev_image.image
+      valueFrom: hailtop_dev_image.image
     script: |
       set -ex
       cd /io/repo
@@ -3909,14 +3994,14 @@ steps:
       - dev
     dependsOn:
       - merge_code
-      - hail_dev_image
+      - hailtop_dev_image
   - kind: runImage
     name: test_batch_docs
     scopes:
       - test
       - dev
     image:
-      valueFrom: hail_dev_image.image
+      valueFrom: hailtop_dev_image.image
     script: |
       set -ex
       export HAIL_DEFAULT_NAMESPACE={{ default_ns.name }}
@@ -3948,7 +4033,7 @@ steps:
       - create_deploy_config
       - create_accounts
       - default_ns
-      - hail_dev_image
+      - hailtop_dev_image
       - merge_code
       - deploy_batch
     timeout: 1200
@@ -4476,6 +4561,7 @@ steps:
     after:
       - test_batch
       - test_batch_job_private_machines
+      - test_batch_hadoop_credentials
       - test_ci
       - test_hailtop_python
       - test_hail_python_service_backend_gcp
@@ -4487,7 +4573,7 @@ steps:
   - kind: runImage
     name: test_batch_invariants
     image:
-      valueFrom: hail_dev_image.image
+      valueFrom: hailtop_dev_image.image
     script: |
       export GOOGLE_APPLICATION_CREDENTIALS=/test-dev-gsa-key/key.json
       export HAIL_DEFAULT_NAMESPACE={{ default_ns.name }}
@@ -4523,7 +4609,7 @@ steps:
       - create_accounts
       - default_ns
       - merge_code
-      - hail_dev_image
+      - hailtop_dev_image
       - deploy_batch
       - cancel_all_running_test_batches
   - kind: runImage
