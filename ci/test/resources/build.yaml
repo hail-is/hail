@@ -218,7 +218,7 @@ steps:
   - kind: runImage
     name: check_sql_linting
     image:
-      valueFrom: ci_utils_image.image
+      valueFrom: git_make_bash_image.image
     script: |
       set -ex
       cd /io/repo/ci/test/resources
@@ -247,7 +247,7 @@ steps:
       - from: /repo
         to: /io/repo
     dependsOn:
-      - ci_utils_image
+      - git_make_bash_image
       - merge_code
   - kind: createDatabase2
     name: hello_database

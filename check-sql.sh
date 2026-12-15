@@ -4,9 +4,9 @@ set -e
 set -o pipefail
 
 # Verify the the working tree modifies no sql files relative to the main
-# branch, except edits to migrations that list the previous sha1 in
-# build.yaml (see ci/check_migration_edits.py). This will always pass on a
-# deploy because the working tree is an unmodified copy of the main branch.
+# branch, except edits to migrations whose previous sha1 is listed under
+# previousSha1s in build.yaml. This will always pass on a deploy because the
+# working tree is an unmodified copy of the main branch.
 
 target_treeish=${HAIL_TARGET_SHA:-$(git merge-base main HEAD)}
 
@@ -28,6 +28,17 @@ if [ -n "$others" ]; then
     exit 1
 fi
 
-if [ -n "$modified" ]; then
-    python3 "$(dirname "$0")/ci/check_migration_edits.py" "$target_treeish" $modified
+build_yaml="$(dirname "$0")/build.yaml"
+failed=0
+for path in $modified; do
+    # git diff prints repo-root-relative paths, which is what <tree>:<path> expects.
+    old_sha1=$(git show "$target_treeish:$path" | sha1sum | cut -d ' ' -f1)
+    if ! grep -q "$old_sha1" "$build_yaml"; then
+        echo "$path: an applied migration was edited. Databases that ran it recorded sha1 $old_sha1: add it to previousSha1s for that migration in build.yaml."
+        failed=1
+    fi
+done
+
+if [ "$failed" -ne 0 ]; then
+    exit 1
 fi
