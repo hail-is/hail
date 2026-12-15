@@ -90,11 +90,37 @@ object TableColumnarReader {
     val manifest = ColumnarManifest.read(fs, path)
     val rgs = references.withReferences(manifest.referenceGenomes)
     val parts = readPartitions(fs, path, manifest, rgs).filter(_.rowCount > 0)
+    val rowFilePType = ArrowSchemaConversion.fromArrowSchema(manifest.rowsSchema, rgs)
+    val rowsReader = ColumnarPartitionReader(
+      rowFilePType,
+      ColumnarSchema.serialize(manifest.rowsSchema),
+      Some(manifest.rowIdField),
+      TableReader.uidFieldName,
+    )
+    val globals = manifest.globalsFile.map { file =>
+      val globalsPType = ArrowSchemaConversion.fromArrowSchema(manifest.globalsSchema, rgs)
+      (
+        s"$path/$file",
+        ColumnarPartitionReader(
+          globalsPType,
+          ColumnarSchema.serialize(manifest.globalsSchema),
+          None,
+          TableReader.uidFieldName,
+        ),
+      )
+    }
+    val globalsType = globals.fold(TStruct.empty)(_._2.fileType.virtualType)
+    val fullTypeWithoutUIDs = TableType(
+      rowsReader.fullRowType.deleteKey(TableReader.uidFieldName),
+      manifest.key,
+      globalsType,
+    )
     new TableColumnarReader(
       path,
-      manifest,
-      ArrowSchemaConversion.fromArrowSchema(manifest.rowsSchema, rgs),
-      ArrowSchemaConversion.fromArrowSchema(manifest.globalsSchema, rgs),
+      manifest.distinctlyKeyed,
+      fullTypeWithoutUIDs,
+      rowsReader,
+      globals,
       parts,
     )
   }
@@ -142,46 +168,18 @@ object TableColumnarReader {
   */
 class TableColumnarReader private (
   val path: String,
-  manifest: ColumnarManifest,
-  rowFilePType: PStruct,
-  globalsPType: PStruct,
+  override val isDistinctlyKeyed: Boolean,
+  override val fullTypeWithoutUIDs: TableType,
+  rowsReader: ColumnarPartitionReader,
+  globals: Option[(String, ColumnarPartitionReader)],
   parts: IndexedSeq[ColumnarPartition],
 ) extends TableReaderWithExtraUID {
-
-  private val rowsReader = ColumnarPartitionReader(
-    rowFilePType,
-    ColumnarSchema.serialize(manifest.rowsSchema),
-    Some(manifest.rowIdField),
-    uidFieldName,
-  )
-
-  private def absolute(relPath: String): String = s"$path/$relPath"
-
-  /** The rows of type `requestedType` of the file at `relPath`, which has no Row ID field, whose
-    * Arrow schema is `schema` and whose Hail type is `pt`.
-    */
-  private def readWholeFile(relPath: String, schema: Schema, pt: PStruct, requestedType: TStruct)
-    : IR = {
-    val reader = ColumnarPartitionReader(pt, ColumnarSchema.serialize(schema), None, uidFieldName)
-    ToArray(ReadPartition(
-      MakeStruct(FastSeq("path" -> Str(absolute(relPath)))),
-      requestedType,
-      reader,
-    ))
-  }
 
   override def pathsUsed: Seq[String] = FastSeq(path)
 
   override def partitionCounts: Option[IndexedSeq[Long]] = Some(parts.map(_.rowCount))
 
-  override def isDistinctlyKeyed: Boolean = manifest.distinctlyKeyed
-
   override def uidType: Type = TInt64
-
-  override def fullTypeWithoutUIDs: TableType = {
-    val rowType = rowsReader.fullRowType.deleteKey(uidFieldName)
-    TableType(rowType, manifest.key, globalsPType.virtualType)
-  }
 
   override protected def concreteRowRequiredness(ctx: ExecuteContext, requestedType: TableType)
     : VirtualTypeWithReq =
@@ -190,8 +188,11 @@ class TableColumnarReader private (
   override protected def uidRequiredness: VirtualTypeWithReq = VirtualTypeWithReq(PInt64(true))
 
   override def globalRequiredness(ctx: ExecuteContext, requestedType: TableType)
-    : VirtualTypeWithReq =
+    : VirtualTypeWithReq = {
+    val globalsPType: PStruct =
+      globals.fold[PStruct](PCanonicalStruct(required = true))(_._2.fileType)
     VirtualTypeWithReq(ColumnarReadPlan.subset(globalsPType, requestedType.globalType))
+  }
 
   override def toJValue: JValue =
     JObject("name" -> JString("TableColumnarReader"), "path" -> JString(path))
@@ -208,15 +209,19 @@ class TableColumnarReader private (
   override def toString: String = s"TableColumnarReader($path)"
 
   override def lowerGlobals(ctx: ExecuteContext, requestedGlobalsType: TStruct): IR =
-    manifest.globalsFile match {
+    globals match {
       case None => MakeStruct(FastSeq())
-      case Some(file) =>
-        readWholeFile(file, manifest.globalsSchema, globalsPType, requestedGlobalsType).at(0)
+      case Some((filePath, reader)) =>
+        ToArray(ReadPartition(
+          MakeStruct(FastSeq("path" -> Str(filePath))),
+          requestedGlobalsType,
+          reader,
+        )).at(0)
     }
 
   override def lower(ctx: ExecuteContext, requestedType: TableType): TableStage = {
     val partitioner =
-      if (manifest.key.isEmpty) RVDPartitioner.unkeyed(parts.length)
+      if (fullTypeWithoutUIDs.key.isEmpty) RVDPartitioner.unkeyed(parts.length)
       else
         new RVDPartitioner(
           fullType.keyType,
@@ -228,7 +233,7 @@ class TableColumnarReader private (
       TableStageDependency.none,
       ToStream(Literal(
         TArray(rowsReader.contextType),
-        ArraySeq.from(parts.map(p => Row(absolute(p.rowFile)))),
+        ArraySeq.from(parts.map(p => Row(s"$path/${p.rowFile}"))),
       )),
       ctx => ReadPartition(ctx, requestedType.rowType, rowsReader),
     )

@@ -23,7 +23,7 @@ import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName
   * Arrow schemas aren't serializable, so this carries the encoded form to workers.
   */
 case class ColumnarSourceSpec(arrowSchema: String, leaves: IndexedSeq[IndexedSeq[String]]) {
-  def open(fs: FS, path: String): ColumnarFileSource = new ColumnarFileSource(fs, path, this)
+  def open(fs: FS, path: String): ColumnarFileSource = ColumnarFileSource.open(fs, path, this)
 }
 
 object ColumnarFileSource {
@@ -62,6 +62,51 @@ object ColumnarFileSource {
     try arrowSchema(reader, path)
     finally reader.close()
   }
+
+  /** Opens the Parquet file at `path` for reading the leaves in `spec`, verifying its Arrow schema.
+    */
+  def open(fs: FS, path: String, spec: ColumnarSourceSpec): ColumnarFileSource = {
+    val reader = openFile(fs, path)
+    try {
+      if (arrowSchema(reader, path) != ColumnarFileSink.decodeSchema(spec.arrowSchema))
+        fatal(s"columnar reader: the Arrow schema of '$path' differs from its manifest's")
+      val schema = reader.getFileMetaData.getSchema
+      val descriptors = spec.leaves.map { p =>
+        if (!schema.containsPath(p.toArray))
+          fatal(s"columnar reader: '$path' has no Parquet column ${p.mkString(".")}")
+        schema.getColumnDescription(p.toArray)
+      }
+      reader.setRequestedSchema(descriptors.asJava)
+      val writerVersion =
+        try VersionParser.parse(reader.getFileMetaData.getCreatedBy)
+        catch { case _: Exception => null }
+      val leaves: Array[ColumnarLeaf] =
+        descriptors.map { d =>
+          if (d.getMaxRepetitionLevel == 0)
+            new DirectLeaf()
+          else
+            new BufferedLeaf(d.getMaxDefinitionLevel, d.getPrimitiveType.getPrimitiveTypeName)
+        }.toArray
+      val bufferedLeaves: Array[BufferedLeaf] =
+        leaves.collect { case b: BufferedLeaf => b }
+      /* parquet-java's readNextRowGroup skips row groups with no rows, so they are left out here
+       * too. */
+      val rowGroupSizes: Array[Long] =
+        reader.getRowGroups.asScala.map(_.getRowCount).filter(_ > 0).toArray
+      new ColumnarFileSource(
+        reader,
+        descriptors,
+        writerVersion,
+        leaves,
+        bufferedLeaves,
+        rowGroupSizes,
+      )
+    } catch {
+      case e: Throwable =>
+        reader.close()
+        throw e
+    }
+  }
 }
 
 /** Reads the leaf columns of one Parquet data file a record at a time, for emitted code to assemble
@@ -71,47 +116,15 @@ object ColumnarFileSource {
   * repetition levels, definition levels and values for the next record in a [[ColumnarLeaf]], so
   * emitted code can look ahead within a record, for example to find a list's length.
   */
-final class ColumnarFileSource(fs: FS, path: String, spec: ColumnarSourceSpec) {
-  import ColumnarFileSource._
-
-  private[this] val reader: ParquetFileReader = openFile(fs, path)
-
-  private[this] val descriptors: IndexedSeq[ColumnDescriptor] =
-    try {
-      if (arrowSchema(reader, path) != ColumnarFileSink.decodeSchema(spec.arrowSchema))
-        fatal(s"columnar reader: the Arrow schema of '$path' differs from its manifest's")
-      val schema = reader.getFileMetaData.getSchema
-      val ds = spec.leaves.map { p =>
-        if (!schema.containsPath(p.toArray))
-          fatal(s"columnar reader: '$path' has no Parquet column ${p.mkString(".")}")
-        schema.getColumnDescription(p.toArray)
-      }
-      reader.setRequestedSchema(ds.asJava)
-      ds
-    } catch {
-      case e: Throwable =>
-        reader.close()
-        throw e
-    }
-
-  private[this] val writerVersion: VersionParser.ParsedVersion =
-    try VersionParser.parse(reader.getFileMetaData.getCreatedBy)
-    catch { case _: Exception => null }
-
-  private[this] val leaves: Array[ColumnarLeaf] =
-    descriptors.map { d =>
-      if (d.getMaxRepetitionLevel == 0)
-        new DirectLeaf()
-      else
-        new BufferedLeaf(d.getMaxDefinitionLevel, d.getPrimitiveType.getPrimitiveTypeName)
-    }.toArray
-
-  private[this] val bufferedLeaves: Array[BufferedLeaf] =
-    leaves.collect { case b: BufferedLeaf => b }
-
-  // parquet-java's readNextRowGroup skips row groups with no rows, so they are left out here too.
-  private[this] val rowGroupSizes: Array[Long] =
-    reader.getRowGroups.asScala.map(_.getRowCount).filter(_ > 0).toArray
+final class ColumnarFileSource private[columnar] (
+  private[this] val reader: ParquetFileReader,
+  private[this] val descriptors: IndexedSeq[ColumnDescriptor],
+  private[this] val writerVersion: VersionParser.ParsedVersion,
+  private[this] val leaves: Array[ColumnarLeaf],
+  private[this] val bufferedLeaves: Array[BufferedLeaf],
+  private[this] val rowGroupSizes: Array[Long],
+) {
+  import ColumnarFileSource.NoConverter
 
   private[this] var nextRowGroup: Int = 0
   private[this] var recordsLeft: Long = 0
