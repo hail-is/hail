@@ -1,7 +1,6 @@
 package is.hail.asm4s
 
 import is.hail.collection.FastSeq
-import is.hail.expr.ir.EmitCodeBuilder
 import is.hail.lir
 import is.hail.lir.{Block, ControlX, ValueX}
 
@@ -1818,7 +1817,7 @@ class UntypedCodeArray(val lhs: Value[_], tti: TypeInfo[_]) {
   def apply(i: Code[Int]): Code[_] =
     Code(lhs, i, lir.insn2(tti.aloadOp))
 
-  def index(cb: EmitCodeBuilder, i: Code[Int]): Value[_] =
+  def index(cb: CodeBuilderLike, i: Code[Int]): Value[_] =
     cb.memoizeAny(apply(i), tti)
 
   def update(i: Code[Int], x: Code[_]): Code[Unit] =

@@ -1,7 +1,8 @@
 package is.hail.asm4s
 
-import is.hail.{lir, EmitTracebackInAssertions}
+import is.hail.asm4s.AsmBuildFlags.EmitTracebackInAssertions
 import is.hail.collection.implicits.toRichIterable
+import is.hail.lir
 import is.hail.utils.Traceback
 
 import org.objectweb.asm.Opcodes.{INVOKESTATIC, INVOKEVIRTUAL}

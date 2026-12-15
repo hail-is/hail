@@ -239,8 +239,13 @@ trait WrappedEmitClassBuilder[C] extends WrappedEmitModuleBuilder {
 
   def fieldBuilder: SettableBuilder = cb.fieldBuilder
 
-  def result(print: Option[PrintWriter] = None): HailClassLoader => C =
+  def result(print: Option[PrintWriter] = None): HailClassLoader => C = {
+    assert(
+      TaskContext.get() == null,
+      "FunctionBuilder emission should happen on master, but happened on worker",
+    )
     cb.result(ctx.shouldWriteIRFiles(), print)
+  }
 
   def getHailClassLoader: Code[HailClassLoader] = ecb.getHailClassLoader
 
@@ -389,8 +394,13 @@ final class EmitClassBuilder[C](val emodb: EmitModuleBuilder, val cb: ClassBuild
 
   def fieldBuilder: SettableBuilder = cb.fieldBuilder
 
-  def result(writeIRs: Boolean, print: Option[PrintWriter] = None): (HailClassLoader) => C =
+  def result(writeIRs: Boolean, print: Option[PrintWriter] = None): (HailClassLoader) => C = {
+    assert(
+      TaskContext.get() == null,
+      "FunctionBuilder emission should happen on master, but happened on worker",
+    )
     cb.result(writeIRs, print)
+  }
 
   // EmitClassBuilder methods
 

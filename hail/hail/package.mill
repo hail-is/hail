@@ -42,15 +42,23 @@ object `package` extends HailScalaModule:
         f"""package is
           |
           |package object hail {
-          |  // FIXME: This should be a compiler switch/flag
-          |  val EmitTracebackInAssertions = ${buildMode != Release}
-          |
           |  val PipVersion = "${Settings.hailMajorMinorVersion}.${Settings.hailPatchVersion}"
           |  val Revision = "${VcsVersion.vcsState().currentRevision}"
           |  val SparkVersion = "${Env.sparkVersion()}"
           |
           |  // FIXME: probably should use tags or something to choose English name
           |  val PrettyVersion = PipVersion + "-" + Revision.substring(0, 12)
+          |}""".stripMargin,
+        createFolders = true,
+      )
+
+      os.write(
+        Task.dest / "is" / "hail" / "asm4s" / "AsmBuildFlags.scala",
+        f"""package is.hail.asm4s
+          |
+          |object AsmBuildFlags {
+          |  // FIXME: This should be a compiler switch/flag
+          |  val EmitTracebackInAssertions = ${buildMode != Release}
           |}""".stripMargin,
         createFolders = true,
       )

@@ -1,7 +1,6 @@
 package is.hail.asm4s
 
 import is.hail.collection.FastSeq
-import is.hail.expr.ir.EmitCodeBuilder
 import is.hail.lir
 import is.hail.utils._
 import is.hail.utils.implicits.toRichBoolean
@@ -13,7 +12,6 @@ import java.io._
 import java.nio.charset.StandardCharsets
 
 import javassist.bytecode.DuplicateMemberException
-import org.apache.spark.TaskContext
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.util.{Textifier, TraceClassVisitor}
 
@@ -203,7 +201,7 @@ class ModuleBuilder() {
   var _objectsField: Settable[Array[AnyRef]] = _
   var _objects: mutable.ArrayBuffer[AnyRef] = _
 
-  def setObjects(cb: EmitCodeBuilder, objects: Code[Array[AnyRef]]): Unit =
+  def setObjects(cb: CodeBuilderLike, objects: Code[Array[AnyRef]]): Unit =
     cb.assign(_objectsField, objects)
 
   def getObject[T <: AnyRef: TypeInfo](obj: T): Code[T] = {
@@ -498,11 +496,6 @@ class ClassBuilder[C](
   }
 
   def result(writeIRs: Boolean, print: Option[PrintWriter] = None): HailClassLoader => C = {
-    assert(
-      TaskContext.get() == null,
-      "FunctionBuilder emission should happen on master, but happened on worker",
-    )
-
     new (HailClassLoader => C) with java.io.Serializable {
       private val factory =
         new LazyClassFactory[C](modb.classesBytes(writeIRs), className.replace("/", "."))
