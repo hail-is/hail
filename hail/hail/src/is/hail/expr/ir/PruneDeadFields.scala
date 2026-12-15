@@ -320,6 +320,10 @@ object PruneDeadFields extends Logging {
               TArray(unifySeq(ta.elementType, children.map(TIterable.elementType)))
             case ts: TStream =>
               TStream(unifySeq(ts.elementType, children.map(TIterable.elementType)))
+            case tnd: TNDArray =>
+              val subNDs = children.map(_.asInstanceOf[TNDArray])
+              require(subNDs.forall(_.nDimsBase == tnd.nDimsBase))
+              tnd.copy(elementType = unifySeq(tnd.elementType, subNDs.map(_.elementType)))
             case _ =>
               if (!children.forall(_.asInstanceOf[Type] == t)) {
                 val badChildren = children.filter(c => c.asInstanceOf[Type] != t)
@@ -1834,17 +1838,6 @@ object PruneDeadFields extends Logging {
         )
         memoizeMatrixIR(ctx, child, dep, memo)
 
-      case TailLoop(name, params, resultType, body) =>
-        val argTypes = params.map(_._2.typ)
-        val paramStates = argTypes.map(TypeState(_))
-        val recurState = TypeState(TTuple(TTuple(argTypes: _*), resultType))
-        recurWithEnv(
-          body,
-          body.typ,
-          Binds.tailLoop(env, name, params.map(_._1), paramStates, recurState),
-        )
-        paramStates.indices.foreach(i => recur(ir, i, paramStates(i).newType))
-
       case CollectDistributedArray(contexts, globals, cname, gname, body, _, _, _) =>
         recur(ir, 3, TString)
         val contextState = TypeState(elementType(contexts.typ))
@@ -2488,6 +2481,11 @@ object PruneDeadFields extends Logging {
         case _: TSet =>
           val rs = rType.asInstanceOf[TSet]
           ToSet(upcast(ctx, ToStream(ir), TSet(rs.elementType)))
+        case tnd: TNDArray =>
+          val rnd = rType.asInstanceOf[TNDArray]
+          val uid = freshName()
+          val ref = Ref(uid, tnd.elementType)
+          NDArrayMap(ir, uid, upcast(ctx, ref, rnd.elementType))
         case _ => ir
       }
 
