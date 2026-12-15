@@ -1817,6 +1817,8 @@ steps:
         to: /io/repo/pyproject.toml
       - from: /repo/check-sql.sh
         to: /io/repo/check-sql.sh
+      - from: /repo/build.yaml
+        to: /io/repo/build.yaml
       - from: /repo/hail/python/hailtop
         to: /io/repo/hail/python/hailtop
       - from: /repo/hail/python/dataproc-pre-installed-requirements.txt
