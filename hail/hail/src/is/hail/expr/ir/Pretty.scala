@@ -263,8 +263,9 @@ class Pretty(
     (ir.tag.toInt: @switch) match {
       case Tag.Cast =>
         single(ir.asInstanceOf[Cast]._typ.parsableString())
-      case Tag.UUID4 =>
-        single(prettyIdentifier(ir.asInstanceOf[UUID4].id))
+      case Tag.UUID =>
+        val UUID(version, id) = ir.asInstanceOf[UUID]
+        FastSeq(text(version.toString), prettyIdentifier(id))
       case Tag.Block =>
         if (elideBindings) Iterable.empty
         else

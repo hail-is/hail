@@ -190,7 +190,7 @@ object MatrixNativeWriter {
 
       override def writePartition(rows: Atom, ctx: Atom): IR = M.eval {
         for {
-          partFile <- GetField(ctx, "writeCtx") + UUID4()
+          partFile <- GetField(ctx, "writeCtx") + UUID(4)
           partResult <- streamAggIR(rows) { row =>
             assert(row.typ.isInstanceOf[TStruct])
             val rowPartsRoot = Str(s"$path/rows/rows/parts/")
@@ -543,7 +543,7 @@ case class MatrixVCFWriter(
       }
     }(GetField(_, "__old_ctx"))
       .mapCollectWithContextsAndGlobals("matrix_vcf_writer") { (rows, ctxRef) =>
-        val partFile = GetField(ctxRef, "__part_file") + UUID4() + Str(ext)
+        val partFile = GetField(ctxRef, "__part_file") + UUID(4) + Str(ext)
         val ctx = makestruct("cols" -> GetField(ts.globals, colsFieldName), "partFile" -> partFile)
         WritePartition(rows, ctx, lineWriter)
       } { (parts, globals) =>
@@ -1180,7 +1180,7 @@ case class MatrixGENWriter(
       }
     }(GetField(_, "__old_ctx"))
       .mapCollectWithContextsAndGlobals("matrix_gen_writer") { (rows, ctxRef) =>
-        val ctx = GetField(ctxRef, "__part_file") + UUID4()
+        val ctx = GetField(ctxRef, "__part_file") + UUID(4)
         WritePartition(rows, ctx, GenVariantWriter(tm, entriesFieldName, precision))
       } { (parts, globals) =>
         val cols = ToStream(GetField(globals, colsFieldName))
@@ -1391,7 +1391,7 @@ case class MatrixBGENWriter(
         val writeCtx = makestruct(
           "cols" -> GetField(ts.globals, colsFieldName),
           "numVariants" -> GetField(ctx, "__num_variants"),
-          "partFile" -> (GetField(ctx, "__part_file") + UUID4()),
+          "partFile" -> (GetField(ctx, "__part_file") + UUID(4)),
         )
         WritePartition(rows, writeCtx, partWriter)
       } { (results, globals) =>
@@ -1872,7 +1872,7 @@ case class MatrixPLINKWriter(
       }
     }(GetField(_, "__old_ctx"))
       .mapCollectWithContextsAndGlobals("matrix_plink_writer") { (rows, ctxRef) =>
-        bindIRs(UUID4(), GetField(ctxRef, "__files")) { case Seq(id, files) =>
+        bindIRs(UUID(4), GetField(ctxRef, "__files")) { case Seq(id, files) =>
           val bedFile = GetTupleElement(files, 0) + id
           val bimFile = GetTupleElement(files, 1) + id
           val ctx = makestruct("bedFile" -> bedFile, "bimFile" -> bimFile)
@@ -2242,7 +2242,7 @@ case class MatrixBlockMatrixWriter(
               rowIdx <- GetField(singleNDArrayTuple, "__block_row_idx")
               colIdx <- GetField(singleNDArrayTuple, "__block_col_idx")
               colMajorIndex <- rowIdx + (colIdx * numBlockRows)
-              blockPath <- strConcat(s"$path/parts/part-", colMajorIndex, "-", UUID4())
+              blockPath <- strConcat(s"$path/parts/part-", colMajorIndex, "-", UUID(4))
               ndarray <- GetField(singleNDArrayTuple, "__block")
             } yield maketuple(colMajorIndex, WriteValue(ndarray, blockPath, writer))
           }
@@ -2363,7 +2363,7 @@ case class MatrixNativePartitionedColumnsWriter(
       stage.mapCollectWithContextsAndGlobals("matrix_native_partitioned_columns_writer") {
         (rows, ctx) =>
           IRBuilder.scoped { b =>
-            val partFile = b.memoize(GetField(ctx, "writeCtx") + UUID4())
+            val partFile = b.memoize(GetField(ctx, "writeCtx") + UUID(4))
             val bounds = sliceBounds(b, stage.globals)
 
             val partResult = b.memoize(streamAggIR(rows) { row =>

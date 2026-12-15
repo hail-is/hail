@@ -1124,8 +1124,10 @@ object Interpret extends Logging {
         }
 
         wrapped.get(0)
-      case UUID4(_) =>
+      case UUID(4, _) =>
         uuid4()
+      case UUID(7, _) =>
+        uuid7()
     }
   }
 
