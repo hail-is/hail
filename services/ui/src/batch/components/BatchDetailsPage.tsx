@@ -288,9 +288,12 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
       // A group's own jobs are job-list queries too.
       const prefixes = t === 'list'
         ? [batchQueryKeys.jobListPrefix(batchId)]
-        : t === 'timing' || t === 'graph'
+        : t === 'timing'
           ? [batchQueryKeys.jobListBlockPrefix(batchId)]
-          : [batchQueryKeys.groupChildrenPrefix(batchId), batchQueryKeys.jobListPrefix(batchId)];
+          : t === 'graph'
+            // The group tree is built from the groupChildren cache, so that needs invalidating too.
+            ? [batchQueryKeys.jobListBlockPrefix(batchId), batchQueryKeys.groupChildrenPrefix(batchId), batchQueryKeys.groupTree(batchId)]
+            : [batchQueryKeys.groupChildrenPrefix(batchId), batchQueryKeys.jobListPrefix(batchId)];
       for (const queryKey of prefixes) void queryClient.invalidateQueries({ queryKey });
     }
     setTab(t);
