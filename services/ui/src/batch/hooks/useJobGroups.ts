@@ -85,20 +85,21 @@ export async function fetchJobGroupTree(
       if (found > MAX_TREE_GROUPS) return null;
       const children = await queryClient.fetchQuery(jobGroupChildrenQuery(api, batchId, id));
       found += children.groups.length;
-      return children;
+      return { parentId: id, children };
     })));
     const next: number[] = [];
-    levels.forEach((children, i) => {
-      if (children == null) {
+    for (const level of levels) {
+      if (level == null) {
         truncated = true;
-        return;
+        continue;
       }
+      const { parentId, children } = level;
       truncated ||= children.truncated;
       for (const group of children.groups) {
-        groups.push({ group, parentId: frontier[i] });
+        groups.push({ group, parentId });
         next.push(group.job_group_id);
       }
-    });
+    }
     if (groups.length > MAX_TREE_GROUPS) truncated = true;
     frontier = next;
   }
