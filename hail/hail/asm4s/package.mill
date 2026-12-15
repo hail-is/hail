@@ -1,0 +1,45 @@
+package build.hail.asm4s
+
+import mill.{PathRef, T, Task}
+import mill.scalalib.{Dep, JavaModule}
+
+import build.HailScalaModule
+
+import millbuild.BuildConfig.*
+import millbuild.BuildMode.*
+import millbuild.MvnCoordinate.*
+
+object `package` extends HailScalaModule:
+
+  override def moduleDeps: Seq[JavaModule] =
+    Seq(build.hail.utils)
+
+  override def compileMvnDeps: T[Seq[Dep]] =
+    Vector[Dep](
+      `javassist` :: "3.30.2-GA",
+      `log4j-api`,
+      `scalac-compat-annotation` :: "0.1.4",
+    )
+
+  override def mvnDeps: T[Seq[Dep]] =
+    Vector[Dep](
+      `asm`,
+      `asm-analysis`,
+      `asm-util`,
+    )
+
+  override def generatedSources: T[Seq[PathRef]] =
+    Task {
+      os.write(
+        Task.dest / "is" / "hail" / "asm4s" / "AsmBuildFlags.scala",
+        f"""package is.hail.asm4s
+          |
+          |object AsmBuildFlags {
+          |  // FIXME: This should be a compiler switch/flag
+          |  val EmitTracebackInAssertions = ${buildMode != Release}
+          |}""".stripMargin,
+        createFolders = true,
+      )
+
+      Seq(PathRef(Task.dest))
+    }

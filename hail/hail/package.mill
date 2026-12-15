@@ -24,6 +24,7 @@ object `package` extends HailScalaModule:
   override def moduleDeps: Seq[JavaModule] =
     Seq(
       build.hail.utils,
+      build.hail.asm4s,
       build.hail.fs,
       build.hail.memory(if buildMode == CI then "debug" else "release"),
     )
@@ -48,17 +49,6 @@ object `package` extends HailScalaModule:
           |
           |  // FIXME: probably should use tags or something to choose English name
           |  val PrettyVersion = PipVersion + "-" + Revision.substring(0, 12)
-          |}""".stripMargin,
-        createFolders = true,
-      )
-
-      os.write(
-        Task.dest / "is" / "hail" / "asm4s" / "AsmBuildFlags.scala",
-        f"""package is.hail.asm4s
-          |
-          |object AsmBuildFlags {
-          |  // FIXME: This should be a compiler switch/flag
-          |  val EmitTracebackInAssertions = ${buildMode != Release}
           |}""".stripMargin,
         createFolders = true,
       )
@@ -105,9 +95,6 @@ object `package` extends HailScalaModule:
 
   override def mvnDeps: T[Seq[Dep]] =
     Seq[Dep](
-      `asm`,
-      `asm-analysis`,
-      `asm-util`,
       (`elasticsearch-spark` :: "9.2.1")
         .excludeOrg(
           "commons-logging",
