@@ -4087,9 +4087,9 @@ steps:
               --doctest-modules \
               --doctest-glob='*.rst' \
               --doctest-continue-on-failure \
-              --ignore=docs/cookbook/files/ \
+              --ignore=/io/hailtop/batch/docs/cookbook/files/ \
               --timeout=120 \
-              --ignore=docs/conf.py \
+              --ignore=/io/hailtop/batch/docs/conf.py \
               /io/hailtop/batch
     secrets:
       - name: test-gsa-key
