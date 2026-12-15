@@ -28,15 +28,46 @@ object MatrixColumnarReader {
     val matrix = manifest.matrix.getOrElse(
       fatal(s"columnar matrix table '$path': it is a table, not a matrix table")
     )
+    val rgs = references.withReferences(manifest.referenceGenomes)
+    val dataset = ColumnarDataset(fs, path, manifest, rgs, MatrixReader.rowUIDFieldName)
+    val colFilePType = ArrowSchemaConversion.fromArrowSchema(matrix.colsSchema, rgs)
+    // The columns file's UID is the row's position, which is the column index (spec section 4.4).
+    val colsReader = ColumnarPartitionReader(
+      colFilePType,
+      ColumnarSchema.serialize(matrix.colsSchema),
+      None,
+      MatrixReader.colUIDFieldName,
+    )
+    val entryFilePType = ArrowSchemaConversion.fromArrowSchema(matrix.entriesSchema, rgs)
+    val entriesReader = ColumnarPartitionReader(
+      entryFilePType,
+      ColumnarSchema.serialize(matrix.entriesSchema),
+      Some(manifest.rowIdField),
+      MatrixReader.rowUIDFieldName,
+    )
+    val entryPType = PCanonicalStruct(
+      required = false,
+      entryFilePType.fields
+        .filterNot(f => f.name == manifest.rowIdField || f.name == matrix.entryValidField)
+        .map(f => f.name -> f.typ.asInstanceOf[PCanonicalArray].elementType): _*
+    )
+    val fullMatrixTypeWithoutUIDs = MatrixType(
+      globalType = dataset.globalsPType.virtualType,
+      colKey = matrix.colKey,
+      colType = colFilePType.virtualType.deleteKey(matrix.colIdxField),
+      rowKey = dataset.key,
+      rowType = dataset.rowType,
+      entryType = entryPType.virtualType,
+    )
     new MatrixColumnarReader(
-      new ColumnarDataset(
-        fs,
-        path,
-        manifest,
-        references.withReferences(manifest.referenceGenomes),
-        MatrixReader.rowUIDFieldName,
-      ),
-      matrix,
+      dataset,
+      matrix.colsFile,
+      matrix.colCount,
+      colsReader,
+      entriesReader,
+      entryPType,
+      matrix.entryValidField,
+      fullMatrixTypeWithoutUIDs,
     )
   }
 
@@ -56,65 +87,30 @@ object MatrixColumnarReader {
   */
 class MatrixColumnarReader private (
   dataset: ColumnarDataset,
-  matrix: ColumnarMatrixComponents,
+  colsFile: String,
+  colCount: Int,
+  colsReader: ColumnarPartitionReader,
+  entriesReader: ColumnarPartitionReader,
+  entryPType: PCanonicalStruct,
+  entryValidField: String,
+  override val fullMatrixTypeWithoutUIDs: MatrixType,
 ) extends MatrixHybridReader {
 
   def path: String = dataset.path
 
-  private def manifest: ColumnarManifest = dataset.manifest
-
-  private val colFilePType: PStruct =
-    ArrowSchemaConversion.fromArrowSchema(matrix.colsSchema, dataset.references)
-
-  // The columns file's UID is the row's position, which is the column index (spec section 4.4).
-  private val colsReader = ColumnarPartitionReader(
-    colFilePType,
-    ColumnarSchema.serialize(matrix.colsSchema),
-    None,
-    colUIDFieldName,
-  )
-
-  private val entryFilePType: PStruct =
-    ArrowSchemaConversion.fromArrowSchema(matrix.entriesSchema, dataset.references)
-
-  private val entryFileUIDField = uidFieldName
-
-  private val entriesReader = ColumnarPartitionReader(
-    entryFilePType,
-    ColumnarSchema.serialize(matrix.entriesSchema),
-    Some(manifest.rowIdField),
-    entryFileUIDField,
-  )
-
-  /** The entry fields, each the element type of its list in the entry file. */
-  private val entryPType: PCanonicalStruct = PCanonicalStruct(
-    required = false,
-    entryFilePType.fields
-      .filterNot(f => f.name == manifest.rowIdField || f.name == matrix.entryValidField)
-      .map(f => f.name -> f.typ.asInstanceOf[PCanonicalArray].elementType): _*
-  )
+  private def entryFileUIDField: String = uidFieldName
 
   override def pathsUsed: Seq[String] = FastSeq(path)
 
-  override def columnCount: Option[Int] = Some(matrix.colCount)
+  override def columnCount: Option[Int] = Some(colCount)
 
   override def partitionCounts: Option[IndexedSeq[Long]] = dataset.partitionCounts
 
-  override def isDistinctlyKeyed: Boolean = manifest.distinctlyKeyed
+  override def isDistinctlyKeyed: Boolean = dataset.distinctlyKeyed
 
   override def rowUIDType: Type = TInt64
 
   override def colUIDType: Type = TInt64
-
-  override def fullMatrixTypeWithoutUIDs: MatrixType =
-    MatrixType(
-      globalType = dataset.globalsPType.virtualType,
-      colKey = matrix.colKey,
-      colType = colFilePType.virtualType.deleteKey(matrix.colIdxField),
-      rowKey = manifest.key,
-      rowType = dataset.rowType,
-      entryType = entryPType.virtualType,
-    )
 
   private def entriesField: String = LowerMatrixIR.entriesFieldName
 
@@ -184,15 +180,15 @@ class MatrixColumnarReader private (
 
   /** The columns, of type `colType`, from the columns file. */
   private def cols(colType: TStruct): IR =
-    bindIR(dataset.readWholeFile(matrix.colsFile, colsReader, colType)) { cols =>
+    bindIR(dataset.readWholeFile(colsFile, colsReader, colType)) { cols =>
       If(
-        ArrayLen(cols) ceq I32(matrix.colCount),
+        ArrayLen(cols) ceq I32(colCount),
         cols,
         Die(
           strConcat(
             s"columnar reader: the columns file has ",
             ArrayLen(cols),
-            s" columns, but the manifest has ${matrix.colCount}",
+            s" columns, but the manifest has $colCount",
           ),
           cols.typ,
         ),
@@ -216,8 +212,8 @@ class MatrixColumnarReader private (
 
   /** The entries of type `entryType` of a row, from `entries`, its row of the entry file. */
   private def assembleEntries(entries: Atom, entryType: TStruct): IR = {
-    val n = matrix.colCount
-    val lists = matrix.entryValidField +: entryType.fieldNames
+    val n = colCount
+    val lists = entryValidField +: entryType.fieldNames
     bindIRs(lists.map(GetField(entries, _)): _*) { case Seq(valid, fields @ _*) =>
       val entriesIR: IR = ToArray(mapIR(rangeIR(I32(n))) { j =>
         If(
@@ -271,7 +267,7 @@ class MatrixColumnarReader private (
         ) :+ (uidFieldName -> TInt64): _*
       )
       val entryFileType = TStruct(
-        (matrix.entryValidField -> TArray(TBoolean)) +:
+        (entryValidField -> TArray(TBoolean)) +:
           entryType.fields.map(f => f.name -> TArray(f.typ)) :+
           (entryFileUIDField -> TInt64): _*
       )

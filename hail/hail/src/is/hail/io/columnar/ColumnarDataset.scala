@@ -98,75 +98,53 @@ private case class ColumnarPartition(
   entryFiles: IndexedSeq[String],
 )
 
-/** What the table and matrix table readers read alike, from the columnar dataset at `path` whose
-  * manifest is `manifest`: the partitions table, the row files and the globals file. Row files are
-  * read with the Row ID as the UID `rowUIDField`.
-  */
-private class ColumnarDataset(
-  fs: FS,
-  val path: String,
-  val manifest: ColumnarManifest,
-  val references: ReferenceGenomeEnv,
-  rowUIDField: String,
-) {
-  val rowFilePType: PStruct = ArrowSchemaConversion.fromArrowSchema(manifest.rowsSchema, references)
-
-  val globalsPType: PStruct =
-    ArrowSchemaConversion.fromArrowSchema(manifest.globalsSchema, references)
-
-  val rowsReader: ColumnarPartitionReader = ColumnarPartitionReader(
-    rowFilePType,
-    ColumnarSchema.serialize(manifest.rowsSchema),
-    Some(manifest.rowIdField),
-    rowUIDField,
-  )
-
-  /** The row fields, without the Row ID. */
-  def rowType: TStruct = rowFilePType.virtualType.deleteKey(manifest.rowIdField)
-
-  def absolute(relPath: String): String = s"$path/$relPath"
-
-  /** A reader of a file whose fields are `pt`, with Arrow schema `schema`, and which has no Row ID
-    * field. Its UID is the row's position, under a name that is none of its fields'.
-    */
-  def wholeFileReader(schema: Schema, pt: PStruct): ColumnarPartitionReader =
-    ColumnarPartitionReader(
-      pt,
-      ColumnarSchema.serialize(schema),
-      None,
+private object ColumnarDataset {
+  def apply(
+    fs: FS,
+    path: String,
+    manifest: ColumnarManifest,
+    references: ReferenceGenomeEnv,
+    rowUIDField: String,
+  ): ColumnarDataset = {
+    val rowFilePType = ArrowSchemaConversion.fromArrowSchema(manifest.rowsSchema, references)
+    val rowsReader = ColumnarPartitionReader(
+      rowFilePType,
+      ColumnarSchema.serialize(manifest.rowsSchema),
+      Some(manifest.rowIdField),
       rowUIDField,
     )
-
-  /** The rows of type `requestedType` of the file at `relPath`, read with `reader`. */
-  def readWholeFile(relPath: String, reader: ColumnarPartitionReader, requestedType: TStruct): IR =
-    ToArray(ReadPartition(
-      MakeStruct(FastSeq("path" -> Str(absolute(relPath)))),
-      requestedType,
-      reader,
-    ))
-
-  /** The globals of type `requestedType`. */
-  def globals(requestedType: TStruct): IR =
-    manifest.globalsFile match {
-      case None => MakeStruct(FastSeq())
-      case Some(file) =>
-        readWholeFile(
-          file,
-          wholeFileReader(manifest.globalsSchema, globalsPType),
-          requestedType,
-        ).at(0)
+    val rowType = rowFilePType.virtualType.deleteKey(manifest.rowIdField)
+    val globalsReader = manifest.globalsFile.map { file =>
+      val globalsPType = ArrowSchemaConversion.fromArrowSchema(manifest.globalsSchema, references)
+      (
+        file,
+        ColumnarPartitionReader(
+          globalsPType,
+          ColumnarSchema.serialize(manifest.globalsSchema),
+          None,
+          rowUIDField,
+        ),
+      )
     }
+    val nonEmptyPartitions = readPartitions(fs, path, manifest, references).filter(_.rowCount > 0)
+    new ColumnarDataset(
+      path,
+      manifest.key,
+      manifest.distinctlyKeyed,
+      rowType,
+      rowsReader,
+      globalsReader,
+      nonEmptyPartitions,
+    )
+  }
 
-  def globalsRequiredness(requestedType: TStruct): PType =
-    ColumnarReadPlan.subset(globalsPType, requestedType)
-
-  /** The row partitions that have rows, read directly on the driver at construction. */
-  val nonEmptyPartitions: IndexedSeq[ColumnarPartition] = readPartitions(fs).filter(_.rowCount > 0)
-
-  def partitionCounts: Option[IndexedSeq[Long]] = Some(nonEmptyPartitions.map(_.rowCount))
-
-  private def readPartitions(fs: FS): IndexedSeq[ColumnarPartition] = {
-    val filePath = absolute(manifest.partitionsFile)
+  private def readPartitions(
+    fs: FS,
+    path: String,
+    manifest: ColumnarManifest,
+    references: ReferenceGenomeEnv,
+  ): IndexedSeq[ColumnarPartition] = {
+    val filePath = s"$path/${manifest.partitionsFile}"
     val schema = ColumnarFileSource.readArrowSchema(fs, filePath)
     val matrix = manifest.matrix.isDefined
     ColumnarPartitionsTable.checkSchema(schema, manifest.rowsSchema, manifest.key, matrix)
@@ -204,10 +182,48 @@ private class ColumnarDataset(
       )
     }
   }
+}
+
+/** What the table and matrix table readers read alike, from the columnar dataset at `path`: the
+  * partitions table, the row files and the globals file.
+  */
+private class ColumnarDataset private (
+  val path: String,
+  val key: IndexedSeq[String],
+  val distinctlyKeyed: Boolean,
+  val rowType: TStruct,
+  val rowsReader: ColumnarPartitionReader,
+  globalsReader: Option[(String, ColumnarPartitionReader)],
+  val nonEmptyPartitions: IndexedSeq[ColumnarPartition],
+) {
+  def globalsPType: PStruct =
+    globalsReader.fold[PStruct](PCanonicalStruct(required = true))(_._2.fileType)
+
+  def absolute(relPath: String): String = s"$path/$relPath"
+
+  /** The rows of type `requestedType` of the file at `relPath`, read with `reader`. */
+  def readWholeFile(relPath: String, reader: ColumnarPartitionReader, requestedType: TStruct): IR =
+    ToArray(ReadPartition(
+      MakeStruct(FastSeq("path" -> Str(absolute(relPath)))),
+      requestedType,
+      reader,
+    ))
+
+  /** The globals of type `requestedType`. */
+  def globals(requestedType: TStruct): IR =
+    globalsReader match {
+      case None => MakeStruct(FastSeq())
+      case Some((file, reader)) => readWholeFile(file, reader, requestedType).at(0)
+    }
+
+  def globalsRequiredness(requestedType: TStruct): PType =
+    ColumnarReadPlan.subset(globalsPType, requestedType)
+
+  def partitionCounts: Option[IndexedSeq[Long]] = Some(nonEmptyPartitions.map(_.rowCount))
 
   /** The partitioner of `parts`, given the type of the key, from their bounds. */
   def partitioner(keyType: TStruct, parts: IndexedSeq[ColumnarPartition]): RVDPartitioner =
-    if (manifest.key.isEmpty) RVDPartitioner.unkeyed(parts.length)
+    if (key.isEmpty) RVDPartitioner.unkeyed(parts.length)
     else
       new RVDPartitioner(
         keyType,

@@ -27,7 +27,7 @@ object TableColumnarReader {
     if (manifest.matrix.isDefined)
       fatal(s"columnar table '$path': it is a matrix table, not a table")
     new TableColumnarReader(
-      new ColumnarDataset(
+      ColumnarDataset(
         fs,
         path,
         manifest,
@@ -55,12 +55,13 @@ class TableColumnarReader private (dataset: ColumnarDataset) extends TableReader
 
   override def partitionCounts: Option[IndexedSeq[Long]] = dataset.partitionCounts
 
-  override def isDistinctlyKeyed: Boolean = dataset.manifest.distinctlyKeyed
+  override def isDistinctlyKeyed: Boolean = dataset.distinctlyKeyed
 
   override def uidType: Type = TInt64
 
   override def fullTypeWithoutUIDs: TableType =
-    TableType(dataset.rowType, dataset.manifest.key, dataset.globalsPType.virtualType)
+    TableType(dataset.rowType, dataset.key, dataset.globalsPType.virtualType)
+
   override protected def concreteRowRequiredness(ctx: ExecuteContext, requestedType: TableType)
     : VirtualTypeWithReq =
     VirtualTypeWithReq(dataset.rowsReader.rowPType(requestedType.rowType))
