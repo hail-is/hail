@@ -4435,7 +4435,7 @@ def test_stream_randomness():
     a = t.collect()
     assert len(set(a)) == 10
 
-    # test TableAggregate
+    # test Table.aggregate
     t = hl.utils.range_table(10)
     a = t.aggregate(hl.agg.collect(hl.rand_int64()).map(lambda x: x + hl.rand_int64()))
     assert len(set(a)) == 10
