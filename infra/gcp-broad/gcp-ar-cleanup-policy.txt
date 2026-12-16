@@ -138,6 +138,7 @@
                 "hailgenetics/hailtop",
                 "hailgenetics/vep-grch37-85",
                 "hailgenetics/vep-grch38-95",
+                "hailtop-dev",
                 "linting",
                 "monitoring",
                 "netcat",

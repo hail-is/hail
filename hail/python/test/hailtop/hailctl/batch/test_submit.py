@@ -416,7 +416,7 @@ def test_submit_with_proper_job_settings(submit, tmp_path, client):
         ['sh', echo_script.name],
         [
             '--image',
-            os.environ['HAIL_GENETICS_HAIL_IMAGE'],
+            os.environ['HAIL_GENETICS_HAILTOP_IMAGE'],
             '--cpu',
             '0.25',
             '--memory',
@@ -454,7 +454,7 @@ def test_submit_with_proper_job_settings(submit, tmp_path, client):
     assert set(spec['regions']) == {'us-east1', 'us-central1'}, str(j.status())
     assert 'gcsfuse' in spec, str(j.status())
     assert 'FOO' in [env['name'] for env in spec['env']], str(j.status())
-    assert spec['process']['image'] == os.environ['HAIL_GENETICS_HAIL_IMAGE'], str(j.status())
+    assert spec['process']['image'] == os.environ['HAIL_GENETICS_HAILTOP_IMAGE'], str(j.status())
     b.cancel()
 
 
