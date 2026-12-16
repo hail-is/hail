@@ -144,8 +144,8 @@ export function mergeCell(pr: PrConfig, branch: DeveloperBranchStatus | undefine
   if (branch?.pending_merge?.pr === pr.number) {
     return { status: 'pending', text: 'merging', requestedAt: new Date(branch.pending_merge.requested_at_ms).toISOString() };
   }
-  const queueIndex = branch?.merge_queue.findIndex((e) => e.pr === pr.number) ?? -1;
-  const entry = queueIndex >= 0 ? branch?.merge_queue[queueIndex] : undefined;
+  const entry = branch?.merge_queue.find((e) => e.pr === pr.number);
+  const queueIndex = entry && branch ? branch.merge_queue.indexOf(entry) : -1;
   const parts = entry ? [`#${queueIndex + 1} in queue`] : [];
 
   if (pr.merge_blockers.length > 0) {
