@@ -299,7 +299,7 @@ export function buildTally(prs: PrConfig[]): TallyItem[] {
 
 // One GitHub status counted across PRs; PRs without it are left out.
 export function statusTally(prs: PrConfig[], name: string): TallyItem[] {
-  const states = prs.map((pr) => pr.gh_statuses[name]).filter((s): s is string => s !== undefined && s !== '');
+  const states = prs.map((pr) => ghStatuses(pr).get(name)).filter((s): s is string => s !== undefined && s !== '');
   return tally('build', states, ['success', 'pending', 'failure']);
 }
 
