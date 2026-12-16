@@ -1,6 +1,6 @@
 import type { DeveloperBranchStatus, PrConfig } from '../../shared/ciApi';
 import { labelEffect, visibleLabels } from './labelModel';
-import { ghStatuses, journeyFill, mergeCell, reviewSlots, reviewWait, upToDateCell, type StageCell } from './prTableModel';
+import { ghStatuses, journeyFill, reviewSlots, reviewWait, upToDateCell, type StageCell } from './prTableModel';
 
 // Author / reviewer filters. `viewer` is the signed-in user's GitHub username; the filters that
 // need it are hidden when it's unknown.
@@ -20,14 +20,15 @@ function hasOpenRequest(pr: PrConfig): boolean {
   return waiting.length > 0 || codeowner.length > 0;
 }
 
-// Waited on directly, or by an individual codeowner request, with the same exclusions `reviewWait`
-// applies: not the author, and not someone who has already approved or requested changes.
+// Assigned, or individually requested (directly or as a codeowner), with the same exclusions
+// `reviewWait` applies: not the author, and not someone who has already approved or requested
+// changes. Team requests never count, even when the team slug matches the viewer's login.
 function waitingOn(pr: PrConfig, viewer: string): boolean {
-  const { waiting, codeowner } = reviewWait(pr);
-  if (waiting.includes(viewer)) return true;
   const reviewed = viewer === pr.author
     || pr.reviews.some((r) => r.author === viewer && (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED'));
-  return !reviewed && codeowner.some((r) => !r.is_team && r.reviewer === viewer);
+  if (reviewed) return false;
+  const { requests, codeowner } = reviewWait(pr);
+  return pr.assignees.includes(viewer) || [...requests, ...codeowner].some((r) => !r.is_team && r.reviewer === viewer);
 }
 
 export function matchesFilter(pr: PrConfig, filter: PrFilter, viewer: string | null): boolean {

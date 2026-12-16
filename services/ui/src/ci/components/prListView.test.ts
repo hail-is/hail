@@ -79,6 +79,12 @@ describe('matchesFilter', () => {
     expect(matchesFilter(teamNamedDave, 'waiting-on-me', 'dave')).toBe(false);
   });
 
+  it('waiting on me ignores a team review request whose slug matches the viewer', () => {
+    const teamRequest = { reviewer: 'dave', is_team: true, as_code_owner: false, requested_at: '2026-11-01T00:00:00Z' };
+    const onTeamDave = pr({ number: 7, author: 'carol', review_requests: [teamRequest] });
+    expect(matchesFilter(onTeamDave, 'waiting-on-me', 'dave')).toBe(false);
+  });
+
   it('my open requests is the viewer\'s PRs still waiting on someone', () => {
     expect(filtered('my-requests', 'alice')).toEqual([1]);
     expect(filtered('my-requests', 'carol')).toEqual([3, 4]);
