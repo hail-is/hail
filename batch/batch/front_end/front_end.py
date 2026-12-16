@@ -217,13 +217,20 @@ WHERE id = %s AND billing_project_users.`user_cs` = %s;
     return record is not None
 
 
+def int_match_info(request: web.Request, key: str) -> int:
+    try:
+        return int(request.match_info[key])
+    except ValueError as e:
+        raise web.HTTPNotFound() from e
+
+
 def billing_project_users_only(redirect: Optional[bool] = None):
     def wrap(fun: Callable[[web.Request, UserData, int], Awaitable[web.StreamResponse]]):
         @auth.authenticated_users_only(redirect)
         @wraps(fun)
         async def wrapped(request: web.Request, userdata: UserData) -> web.StreamResponse:
             db = request.app['db']
-            batch_id = int(request.match_info['batch_id'])
+            batch_id = int_match_info(request, 'batch_id')
             user = userdata['username']
             permitted_user = await _user_can_access(db, batch_id, user)
             if not permitted_user:
@@ -471,7 +478,7 @@ async def get_batch_jobs_v2(request: web.Request, _, batch_id: int) -> web.Respo
 @billing_project_users_only()
 @add_metadata_to_request
 async def get_job_group_jobs_v1(request: web.Request, _, batch_id: int) -> web.Response:
-    job_group_id = int(request.match_info['job_group_id'])
+    job_group_id = int_match_info(request, 'job_group_id')
     return await _api_get_job_group_jobs(request, batch_id, job_group_id, 1)
 
 
@@ -479,7 +486,7 @@ async def get_job_group_jobs_v1(request: web.Request, _, batch_id: int) -> web.R
 @billing_project_users_only()
 @add_metadata_to_request
 async def get_job_group_jobs_v2(request: web.Request, _, batch_id: int) -> web.Response:
-    job_group_id = int(request.match_info['job_group_id'])
+    job_group_id = int_match_info(request, 'job_group_id')
     return await _api_get_job_group_jobs(request, batch_id, job_group_id, 2)
 
 
@@ -811,7 +818,7 @@ async def _get_full_job_status(app, record):
 @add_metadata_to_request
 @deprecated
 async def get_job_log(request: web.Request, _, batch_id: int) -> web.Response:
-    job_id = int(request.match_info['job_id'])
+    job_id = int_match_info(request, 'job_id')
     job_log_bytes = await _get_job_log(request.app, batch_id, job_id)
     job_log_strings: Dict[str, Optional[str]] = {}
     for container, log in job_log_bytes.items():
@@ -826,7 +833,7 @@ async def get_job_log(request: web.Request, _, batch_id: int) -> web.Response:
 
 async def get_job_container_log(request, batch_id):
     app = request.app
-    job_id = int(request.match_info['job_id'])
+    job_id = int_match_info(request, 'job_id')
     container = request.match_info['container']
     override_attempt_id = request.query.get('attempt_id') or None
     record = await _get_job_record(app, batch_id, job_id)
@@ -874,7 +881,7 @@ async def rest_get_job_container_log_signed_url(request, _, batch_id) -> web.Res
     gcs_client: Optional[gcs.Client] = request.app.get('gcs_client')
     if gcs_client is None:
         raise web.HTTPNotImplemented(reason='signed URLs are not supported in this deployment')
-    job_id = int(request.match_info['job_id'])
+    job_id = int_match_info(request, 'job_id')
     container = request.match_info['container']
     override_attempt_id = request.query.get('attempt_id') or None
     gcs_url = await _get_job_container_log_gcs_url(request.app, batch_id, job_id, container, override_attempt_id)
@@ -991,7 +998,7 @@ async def get_root_job_groups_v1(request: web.Request, _, batch_id: int):  # pyl
 @billing_project_users_only()
 @add_metadata_to_request
 async def get_job_groups_v1(request: web.Request, _, batch_id: int):  # pylint: disable=unused-argument
-    job_group_id = int(request.match_info['job_group_id'])
+    job_group_id = int_match_info(request, 'job_group_id')
     return await _api_get_job_groups_v1(request, batch_id, job_group_id)
 
 
@@ -1007,8 +1014,8 @@ async def create_job_groups(request: web.Request, userdata: UserData) -> web.Res
         log.info('ignoring batch job group create request; batch is frozen')
         raise web.HTTPServiceUnavailable()
 
-    batch_id = int(request.match_info['batch_id'])
-    update_id = int(request.match_info['update_id'])
+    batch_id = int_match_info(request, 'batch_id')
+    update_id = int_match_info(request, 'update_id')
     job_group_specs = await json_request(request)
     try:
         validate_job_groups(job_group_specs)
@@ -1037,7 +1044,7 @@ def check_service_account_permissions(user, sa):
 @deprecated  # Use create_jobs_for_update instead
 async def create_jobs(request: web.Request, userdata: UserData) -> web.Response:
     app = request.app
-    batch_id = int(request.match_info['batch_id'])
+    batch_id = int_match_info(request, 'batch_id')
     job_specs = await json_request(request)
     try:
         validate_and_clean_jobs(job_specs)
@@ -1057,8 +1064,8 @@ async def create_jobs_for_update(request: web.Request, userdata: UserData) -> we
         log.info('ignoring batch create request; batch is frozen')
         raise web.HTTPServiceUnavailable()
 
-    batch_id = int(request.match_info['batch_id'])
-    update_id = int(request.match_info['update_id'])
+    batch_id = int_match_info(request, 'batch_id')
+    update_id = int_match_info(request, 'update_id')
     job_specs = await json_request(request)
     try:
         validate_and_clean_jobs(job_specs)
@@ -1979,7 +1986,7 @@ async def update_batch_fast(request, userdata):
     app = request.app
     db: Database = app['db']
 
-    batch_id = int(request.match_info['batch_id'])
+    batch_id = int_match_info(request, 'batch_id')
     user = userdata['username']
     update_and_bunch = await json_request(request)
     update_spec = update_and_bunch['update']
@@ -2043,7 +2050,7 @@ async def create_update(request, userdata):
         log.info('ignoring batch create request; batch is frozen')
         raise web.HTTPServiceUnavailable()
 
-    batch_id = int(request.match_info['batch_id'])
+    batch_id = int_match_info(request, 'batch_id')
     user = userdata['username']
     update_spec = await json_request(request)
 
@@ -2291,7 +2298,7 @@ async def cancel_batch(request: web.Request, _, batch_id: int) -> web.Response:
 @billing_project_users_only()
 @add_metadata_to_request
 async def get_job_group(request: web.Request, _, batch_id: int) -> web.Response:
-    job_group_id = int(request.match_info['job_group_id'])
+    job_group_id = int_match_info(request, 'job_group_id')
     return json_response(await _get_job_group(request.app, batch_id, job_group_id))
 
 
@@ -2299,7 +2306,7 @@ async def get_job_group(request: web.Request, _, batch_id: int) -> web.Response:
 @billing_project_users_only()
 @add_metadata_to_request
 async def cancel_job_group(request: web.Request, _, batch_id: int) -> web.Response:
-    job_group_id = int(request.match_info['job_group_id'])
+    job_group_id = int_match_info(request, 'job_group_id')
     await _handle_api_error(_cancel_job_group, request.app, batch_id, job_group_id)
     return web.Response()
 
@@ -2309,7 +2316,7 @@ async def cancel_job_group(request: web.Request, _, batch_id: int) -> web.Respon
 @add_metadata_to_request
 @deprecated
 async def close_batch(request, userdata):
-    batch_id = int(request.match_info['batch_id'])
+    batch_id = int_match_info(request, 'batch_id')
     user = userdata['username']
 
     app = request.app
@@ -2357,8 +2364,8 @@ async def commit_update(request: web.Request, userdata):
     db: Database = app['db']
     user = userdata['username']
 
-    batch_id = int(request.match_info['batch_id'])
-    update_id = int(request.match_info['update_id'])
+    batch_id = int_match_info(request, 'batch_id')
+    update_id = int_match_info(request, 'update_id')
 
     record = await db.select_and_fetchone(
         """
@@ -2709,7 +2716,7 @@ WHERE jobs.batch_id = %s AND NOT deleted AND jobs.job_id = %s;
 @routes.get('/api/v1alpha/batches/{batch_id}/jobs/{job_id}/attempts')
 @billing_project_users_only()
 async def get_attempts(request: web.Request, _, batch_id: int) -> web.Response:
-    job_id = int(request.match_info['job_id'])
+    job_id = int_match_info(request, 'job_id')
     attempts = await _get_attempts(request.app, batch_id, job_id)
     return json_response(attempts)
 
@@ -2727,7 +2734,7 @@ async def get_job_list_v2(request: web.Request, _, batch_id: int) -> web.Respons
 @billing_project_users_only()
 @add_metadata_to_request
 async def get_job(request: web.Request, _, batch_id: int) -> web.Response:
-    job_id = int(request.match_info['job_id'])
+    job_id = int_match_info(request, 'job_id')
     status = await _get_job(request.app, batch_id, job_id)
     return json_response(status)
 
@@ -2740,7 +2747,7 @@ async def _get_job_preemption_costs(app, batch_id: int, job_id: int) -> GetJobPr
 @routes.get('/api/v1alpha/batches/{batch_id}/jobs/{job_id}/preemption_costs')
 @billing_project_users_only()
 async def api_get_job_preemption_costs(request: web.Request, _, batch_id: int) -> web.Response:
-    job_id = int(request.match_info['job_id'])
+    job_id = int_match_info(request, 'job_id')
     return json_response(await _get_job_preemption_costs(request.app, batch_id, job_id))
 
 
@@ -2774,7 +2781,7 @@ async def get_job_resource_usage(request: web.Request, _, batch_id: int) -> web.
 
     # pull this out separately as billing_project_users_only() does a permission
     # check for us, but has a fixed signature
-    job_id = int(request.match_info['job_id'])
+    job_id = int_match_info(request, 'job_id')
     override_attempt_id = request.query.get('attempt_id') or None
 
     job_record = await _get_job_record(request.app, batch_id, job_id)
@@ -2797,7 +2804,7 @@ async def get_job_resource_usage(request: web.Request, _, batch_id: int) -> web.
 @routes.get('/api/v1alpha/batches/{batch_id}/jobs/{job_id}/jvm_profile')
 @billing_project_users_only()
 async def api_get_jvm_profile(request: web.Request, _, batch_id: int) -> web.Response:
-    job_id = int(request.match_info['job_id'])
+    job_id = int_match_info(request, 'job_id')
     record = await _get_job_record(request.app, batch_id, job_id)
     file_store: FileStore = request.app['file_store']
     batch_format_version = BatchFormatVersion(record['format_version'])
@@ -3009,7 +3016,7 @@ def plot_resource_usage(
 @catch_ui_error_in_dev
 async def ui_get_jvm_profile(request: web.Request, _, batch_id: int) -> web.Response:
     app = request.app
-    job_id = int(request.match_info['job_id'])
+    job_id = int_match_info(request, 'job_id')
     profile = await _get_jvm_profile(app, batch_id, job_id)
     if profile is None:
         raise web.HTTPNotFound()
@@ -3026,7 +3033,7 @@ async def ui_get_jvm_profile(request: web.Request, _, batch_id: int) -> web.Resp
 @catch_ui_error_in_dev
 async def ui_get_job(request, userdata, batch_id):
     app = request.app
-    job_id = int(request.match_info['job_id'])
+    job_id = int_match_info(request, 'job_id')
 
     # If the user has enabled the React UI, render the React page:
     if request.cookies.get('hail_react_ui_trial') == '1':
