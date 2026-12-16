@@ -83,9 +83,10 @@ export function reviewSlots(pr: PrConfig): [StageCell, StageCell] {
 
   const nSlots = codeowner.length > 0 ? 1 : 2;
   const slots = filled.slice(0, nSlots);
-  for (let i = 0; slots.length < nSlots && i < waiting.length; i++) {
+  for (const [i, name] of waiting.entries()) {
+    if (slots.length >= nSlots) break;
     const isLast = slots.length === nSlots - 1;
-    slots.push(awaiting(isLast ? waiting.slice(i) : [waiting[i]], requests));
+    slots.push(awaiting(isLast ? waiting.slice(i) : [name], requests));
     if (isLast) break;
   }
 
