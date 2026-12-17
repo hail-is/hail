@@ -119,6 +119,27 @@ export interface JobListFilterLeaf {
 
 export type JobListFilter = JobListFilterLeaf | { and: JobListFilter[] } | { or: JobListFilter[] };
 
+// One job group's own counts, as /job-groups returns them. Counts include sub-groups' jobs.
+export interface JobGroup {
+  job_group_id: number;
+  state: 'running' | 'success' | 'failure' | 'cancelled';
+  complete: boolean;
+  n_jobs: number;
+  n_completed: number;
+  n_succeeded: number;
+  n_failed: number;
+  n_cancelled: number;
+  cost: number;
+  attributes?: Record<string, string>;
+}
+
+export interface JobGroupListPage {
+  job_groups: JobGroup[];
+  last_job_group_id?: number;
+}
+
+export const ROOT_JOB_GROUP_ID = 0;
+
 export interface JobListParams {
   // Defaults to the root group. The API's own default for `recursive` is false, so it's required here.
   jobGroupIds?: number[];
@@ -152,6 +173,8 @@ export const batchQueryKeys = {
   billingProject: (billingProject: string) => ['billingProject', billingProject] as const,
   jobListPrefix: (batchId: number | string) => ['jobList', String(batchId)] as const,
   jobList: (batchId: number | string, params: JobListParams) => ['jobList', String(batchId), params] as const,
+  groupChildrenPrefix: (batchId: number | string) => ['groupChildren', String(batchId)] as const,
+  groupChildren: (batchId: number | string, jobGroupId: number) => ['groupChildren', String(batchId), jobGroupId] as const,
   jobListBlockPrefix: (batchId: number | string) => ['jobListBlock', String(batchId)] as const,
   jobListBlock: (batchId: number | string, params: JobListParams, blockStart: number | 'range') =>
     ['jobListBlock', String(batchId), params, blockStart] as const,
@@ -265,6 +288,15 @@ export function createHailApi(basePath: string) {
         `${basePath}/api/v2alpha/batches/${batchId}/job-list?${jobListSearchParams(params).toString()}`,
         { signal },
       ),
+
+    // A group's direct sub-groups, 50 per page.
+    getJobGroupChildren: (batchId: number | string, jobGroupId: number, lastJobGroupId?: number, signal?: AbortSignal) => {
+      const search = lastJobGroupId != null ? `?last_job_group_id=${lastJobGroupId}` : '';
+      return hailApiFetch<JobGroupListPage>(
+        `${basePath}/api/v1alpha/batches/${batchId}/job-groups/${jobGroupId}/job-groups${search}`,
+        { signal },
+      );
+    },
 
     getBilling: (params: { start: string; end?: string }) => {
       const search = new URLSearchParams({ start: params.start });
