@@ -211,13 +211,13 @@ azure-storage-blob==12.31.1 \
     --hash=sha256:0d6e5b860a1357efc602db04cfa7c9950ac86126edcf7db89320cde281555fe5 \
     --hash=sha256:9e012d5f4ab658b7cb8a4581329d7a7aa2bf5f39b4d63baeefaae7f9e90fe6f0
     # via -r hail/python/hailtop/requirements.txt
-boto3==1.44.18 \
-    --hash=sha256:232b51762ec4dc19e3d309f06494b5107101fd487aac9a976f7dfab2a2277304 \
-    --hash=sha256:f5a718e7a500dbbaa4a229d64f60f3251f66b1d7923eafc7943ac35ffd156797
+boto3==1.44.20 \
+    --hash=sha256:265f2d884f19486b4f809183a9d8a495b4f0559b4274bbc05b34466acea50274 \
+    --hash=sha256:9260343800506e8b75026cc2f247f1197bbb47784733eb95f08d1a9bd640c0c2
     # via -r hail/python/hailtop/requirements.txt
-botocore==1.44.18 \
-    --hash=sha256:300bc45095e810c5d915cefacdd6ea9ef786fe566aa4e221bf0449b4e0e95076 \
-    --hash=sha256:c78f0a2346b4700d77702530d04c1fed525ef0bb9723218eb8a7cfeae07b6b28
+botocore==1.44.20 \
+    --hash=sha256:235761a20cf82233d67bc3fcc55b575701bc0d09dc67c4e890f336d3e44b955b \
+    --hash=sha256:666cf293158d80e7902cee3d1844c369a2e889e8d09f6cc1a67c93fa797b05f7
     # via
     #   -r hail/python/hailtop/requirements.txt
     #   boto3

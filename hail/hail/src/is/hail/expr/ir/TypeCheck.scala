@@ -264,8 +264,8 @@ object TypeCheck extends Logging {
         }
       case Tag.StreamIota =>
         val x = ir.asInstanceOf[StreamIota]
-        assert(x.start.typ == TInt32)
-        assert(x.step.typ == TInt32)
+        assert(x.start.typ == TInt32 || x.start.typ == TInt64)
+        assert(x.step.typ == x.start.typ)
       case Tag.StreamRange =>
         val x = ir.asInstanceOf[StreamRange]
         assert(x.start.typ == TInt32)

@@ -694,13 +694,13 @@ frozenlist==1.8.0 \
     #   -c gear/../hail/python/pinned-requirements.txt
     #   aiohttp
     #   aiosignal
-google-api-core==2.45.0 \
-    --hash=sha256:9dd9d05baaa141d95a09eb99b30922fd8de5e43c2a9531cf4b501d1201339188 \
-    --hash=sha256:d965b90fc29e1f8cd84a6e4af2154fd008dd6d74b5fd322e02c6b858cfcac355
+google-api-core==2.46.0 \
+    --hash=sha256:366e15efcac99677d83dc5f8abc3a533b9e41be771389624e307c44d60819f9b \
+    --hash=sha256:3c2772e27f3712a1df05a788eb2728dd1d84363a02f0aaf8ef27d48efd49afed
     # via google-api-python-client
-google-api-python-client==2.203.0 \
-    --hash=sha256:1ab7d533e189950ba7d1650949cf024363c259ff471d48f4d6c9420140977092 \
-    --hash=sha256:4f47a0b88437200964d934c63d1018f60a0e2a9ee12e7fdf955928cb9597897d
+google-api-python-client==2.204.0 \
+    --hash=sha256:383e30162a18d39854ef119163b624cf31ae40473842ccc5baed2375c67abafd \
+    --hash=sha256:761695192bc44ae7709cfe81fe198ffb586183419357d44488a16d735cd3f3da
     # via google-cloud-profiler
 google-auth==2.63.3 \
     --hash=sha256:20de3285321a509e1497a5bc7e75f35f0bce0fe47f751345b1d2a929d79ea6f0 \
@@ -901,9 +901,9 @@ multidict==7.2.1 \
     #   -c gear/../hail/python/pinned-requirements.txt
     #   aiohttp
     #   yarl
-opentelemetry-api==1.46.0 \
-    --hash=sha256:025be7226aaeb4dec00dcfd21d63fd6a71741482a53ebd730e023b5883527f36 \
-    --hash=sha256:1f9654bd32d1f7ec00966009ac5c40a8d800d961ab67d73fb835fccb3e206e21
+opentelemetry-api==1.46.1 \
+    --hash=sha256:070965952c8c5c5fe4784b19c1a413aaa9d4f9e0651bc3cbac4aa8a74888acd9 \
+    --hash=sha256:d1250d198381c8e55dc42239e073a9c413cd4149281419971ab766f9e8e2e4b5
     # via google-api-core
 packaging==26.4 \
     --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2 \

@@ -1294,6 +1294,9 @@ class EmitStreamSuite {
   @Test def testStreamIota(implicit ctx: ExecuteContext): Unit = {
     assert(evalStream(takeWhile(iota(0, 2))(elt => elt < 10)) == IndexedSeq(0, 2, 4, 6, 8))
     assert(evalStream(StreamTake(iota(5, -5), 3)) == IndexedSeq(5, 0, -5))
+    assert(evalStream(takeWhile(iota(I64(0L), I64(2L)))(elt => elt < 10L)) == IndexedSeq(0L, 2L, 4L,
+      6L, 8L))
+    assert(evalStream(StreamTake(iota(I64(5L), I64(-5L)), 3)) == IndexedSeq(5L, 0L, -5L))
   }
 
   @Test def testStreamIntervalJoin(implicit ctx: ExecuteContext): Unit = {
