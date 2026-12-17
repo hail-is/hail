@@ -619,9 +619,12 @@ Hail 2 has a table writer, `TableColumnarWriter`, a matrix table writer,
 `MatrixColumnarWriter`, a table reader, `TableColumnarReader`, and a matrix table
 reader, `MatrixColumnarReader` (`is.hail.io.columnar`). They are a lowered
 `TableWriter`, a lowered `MatrixWriter`, a lowered `TableReader` and a lowered
-`MatrixReader`, so they run on every backend. They are private: Python reaches them
-only through `hail.ir.TableColumnarWriter`, `hail.ir.MatrixColumnarWriter`,
-`hail.ir.TableColumnarReader` and `hail.ir.MatrixColumnarReader`, for tests.
+`MatrixReader`, so they run on every backend. Python's public, experimental API
+reaches them: `Table.write`, `MatrixTable.write`, `Table.checkpoint` and
+`MatrixTable.checkpoint` write the columnar format given `format='columnar'`, with a
+warning that it is experimental. `hl.read_table` and `hl.read_matrix_table` read it
+when `manifest.json` exists (section 2.1). Tests also reach them through the
+private Python classes of the same names in `hail.ir`.
 
 ### 7.1 Implemented
 
@@ -678,9 +681,9 @@ For reading tables:
   missing or unknown fields (section 3). The table reader rejects a matrix
   table. A directory without `manifest.json` is not a table, and files the
   manifest doesn't reference are never opened (sections 2 and 2.1);
-- `reference_genomes`: the Python reader defines each non-builtin reference
-  genome in the session, and fails on one that differs from a reference genome
-  of the same name already defined (section 3.1);
+- `reference_genomes`: `hl.read_table` and `hl.read_matrix_table` define each
+  non-builtin reference genome in the session, and fail on one that differs
+  from a reference genome of the same name already defined (section 3.1);
 - the rows file table, rejecting one whose fields aren't exactly those section
   4.1.1 lists for the table's key, and bounds whose types differ from the key
   fields'. The key, the partitioning from the bounds, and `distinctly_keyed`
@@ -738,12 +741,11 @@ For key-range reads of tables and matrix tables:
 
 #### 7.2.1 Reading
 
-Tables and matrix tables are read only through the private readers.
-`hl.read_table`, `hl.read_matrix_table`, `TableIR.read` and `MatrixIR.read` still
-fail on a directory that has a `manifest.json`. The matrix table reader supports
-one column block, which is all a `0.1` writer writes (section 4.1.2), and fails
-on more. It reads `cols.distinctly_keyed` and checks it against `cols.key`, but
-nothing in Hail uses it. It assembles each row's entries from
+`TableIR.read` and `MatrixIR.read`, which read datasets from Scala, still fail on a
+directory that has a `manifest.json`. The matrix table reader supports one column
+block, which is all a `0.1` writer writes (section 4.1.2), and fails on more. It
+reads `cols.distinctly_keyed` and checks it against `cols.key`, but nothing in Hail
+uses it. It assembles each row's entries from
 the lists it reads, so it holds each requested entry field's list for a row in
 memory alongside the entries built from it.
 
