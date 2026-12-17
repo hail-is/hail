@@ -15,6 +15,12 @@ object Env {
 object BindingEnv {
   def empty[T]: BindingEnv[T] = BindingEnv(Env.empty[T], None, None)
 
+  private[this] val noBindings_ : BindingEnv[Nothing] =
+    empty.createAgg.createScan
+
+  def noBindings[T]: BindingEnv[T] =
+    noBindings_.asInstanceOf[BindingEnv[T]]
+
   def eval[T](bindings: (Name, T)*): BindingEnv[T] =
     BindingEnv(Env.fromSeq[T](bindings), None, None)
 

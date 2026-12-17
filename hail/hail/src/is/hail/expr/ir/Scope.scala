@@ -34,3 +34,19 @@ object Scopes {
     def bind(s: Scope, bs: Seq[(Name, A)])(implicit S: Scopes[E]): E[A] = S.bind(e, s, bs)
   }
 }
+
+// How a child sees one scope of its parent's env. Some(s): as s; Some(EVAL): promoted;
+// None: created, dropped or emptied
+object Tracked {
+  type T[+A] <: Option[Scope]
+  def apply[A](s: Option[Scope]): T[A] = s.asInstanceOf[T[A]]
+  def track(s: Scope): T[Nothing] = Tracked(Some(s))
+
+  implicit object scopes extends Scopes[T] {
+    override def empty[A](e: T[A]): T[A] = Tracked(None)
+    override def create[A](e: T[A], s: Scope): T[A] = if (e.contains(s)) Tracked(None) else e
+    override def drop[A](e: T[A], s: Scope): T[A] = if (e.contains(s)) Tracked(None) else e
+    override def promote[A](e: T[A], s: Scope): T[A] = if (e.contains(s)) track(Scope.EVAL) else e
+    override def bind[A](e: T[A], s: Scope, bs: Seq[(Name, A)]): T[A] = e
+  }
+}
