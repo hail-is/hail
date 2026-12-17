@@ -16,6 +16,7 @@ import { jobListFilterText } from '../../shared/querySyntax';
 import { useBatchDetails } from '../hooks/useBatchDetails';
 import { rootJobGroup } from '../hooks/useJobGroups';
 import { JobGroupTree } from './JobGroupTree';
+import { BatchTimingPanel } from './BatchTimingPanel';
 import type { ScanProgress } from '../../shared/useJobList';
 
 interface Props {
@@ -182,17 +183,19 @@ function JobRow({ basePath, batchId, job }: { basePath: string; batchId: string;
   );
 }
 
-type JobsTab = 'list' | 'groups';
+type JobsTab = 'list' | 'groups' | 'timing';
 
-const TABS: readonly (readonly [JobsTab, string])[] = [['list', 'Jobs'], ['groups', 'Job groups']];
+const TABS: readonly (readonly [JobsTab, string])[] = [['list', 'Jobs'], ['groups', 'Job groups'], ['timing', 'Timing']];
 
 function TabBar({ tab, onChange }: { tab: JobsTab; onChange: (_t: JobsTab) => void }): JSX.Element {
   return (
-    <div className="flex gap-4 mb-4 border-b border-zinc-200 text-sm">
+    <div role="tablist" className="flex gap-4 mb-4 border-b border-zinc-200 text-sm">
       {TABS.map(([t, label]) => (
         <button
           key={t}
           type="button"
+          role="tab"
+          aria-selected={tab === t}
           onClick={() => { onChange(t); }}
           className={`pb-1.5 -mb-px border-b-2 cursor-pointer ${
             tab === t ? 'border-sky-600 text-sky-700 font-medium' : 'border-transparent text-zinc-500 hover:text-zinc-700'
@@ -282,7 +285,9 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
       // A group's own jobs are job-list queries too.
       const prefixes = t === 'list'
         ? [batchQueryKeys.jobListPrefix(batchId)]
-        : [batchQueryKeys.groupChildrenPrefix(batchId), batchQueryKeys.jobListPrefix(batchId)];
+        : t === 'timing'
+          ? [batchQueryKeys.jobListBlockPrefix(batchId)]
+          : [batchQueryKeys.groupChildrenPrefix(batchId), batchQueryKeys.jobListPrefix(batchId)];
       for (const queryKey of prefixes) void queryClient.invalidateQueries({ queryKey });
     }
     setTab(t);
@@ -461,6 +466,11 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
                 root={rootJobGroup(batch)}
                 refetchInterval={tab === 'groups' ? pollInterval : false}
               />
+            </div>
+          )}
+          {opened.has('timing') && (
+            <div hidden={tab !== 'timing'}>
+              <BatchTimingPanel api={api} basePath={basePath} batch={batch} live={tab === 'timing' && pollInterval !== false} />
             </div>
           )}
           <div className={tab === 'list' ? 'flex flex-col' : 'hidden'}>
