@@ -64,7 +64,9 @@ VALUES (%s, %s, %s);
         )
         assert row is not None
         assert name == row['name'], row
-        assert script_sha1 == row['script_sha1'], row
+        # A database that ran an earlier version of an edited migration recorded that version's sha1.
+        previous_sha1s = migration.get('previousSha1s', [])
+        assert script_sha1 == row['script_sha1'] or row['script_sha1'] in previous_sha1s, row
 
 
 async def create_migration_tables(db: Database, database_name: str):

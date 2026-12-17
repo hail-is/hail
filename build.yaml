@@ -1848,6 +1848,8 @@ steps:
         to: /io/repo/pyproject.toml
       - from: /repo/check-sql.sh
         to: /io/repo/check-sql.sh
+      - from: /repo/build.yaml
+        to: /io/repo/build.yaml
       - from: /repo/hail/python/hailtop
         to: /io/repo/hail/python/hailtop
       - from: /repo/hail/python/dataproc-pre-installed-requirements.txt
@@ -2691,6 +2693,8 @@ steps:
       - name: finalize-job-groups
         script: /io/sql/116-finalize-job-groups.sql
         online: true
+        previousSha1s:
+          - d987b5e0e93ff42cbc1d4c4dc5783813c7da06f4
       - name: fix-mark-job-complete-deadlocks
         script: /io/sql/117-fix-mark-job-complete-deadlocks.sql
         online: true
@@ -2708,6 +2712,9 @@ steps:
         online: true
       - name: billing-quotes
         script: /io/sql/122-billing-quotes.sql
+        online: true
+      - name: narrow-batch-updates-primary-key
+        script: /io/sql/123-narrow-batch-updates-primary-key.sql
         online: true
     inputs:
       - from: /repo/batch/sql
