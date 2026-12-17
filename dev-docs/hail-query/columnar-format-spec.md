@@ -465,8 +465,8 @@ These apply to every data file and every file table:
   hold more than 2^30 values. Leaf values for an entry field are counted as rows ×
   *n* for a primitive `T`, and more for nested `T` such as `list<int32>`. This
   keeps every row group readable by Arrow readers that use 32-bit list offsets.
-- **Byte cap:** within any row group, no single `utf8` or `binary` leaf field of
-  an entry file may hold more than 2^31 − 1 bytes. This keeps every row group
+- **Byte cap:** within any row group, a `utf8` or `binary` leaf field of an
+  entry file MUST NOT hold more than 2^31 − 1 bytes. This keeps every row group
   readable by Arrow readers that use 32-bit binary offsets, which Arrow's Parquet
   reader (pyarrow 26) can't split for nested fields. Without it, a
   dictionary-encoded string field could stay well under the target byte size
@@ -483,6 +483,11 @@ dict keys, an interval's `includes_start` and `includes_end`, and an ndarray's
 5.4). Note that 'required in Hail' refers to the PType/EmitType
 level, not the virtual types/python types where there is no notion of true
 nullability and, to the user, everything appears nullable.
+
+The elements of an entry field's list are an exception too. They are always
+nullable, whether or not the entry field is required in Hail, because a missing
+entry stores null in each of them (section 4.3). The format therefore doesn't
+record whether an entry field is required.
 
 Extension types use the standard Arrow keys `ARROW:extension:name` and
 `ARROW:extension:metadata`. Extension metadata is a UTF-8 JSON object, and is `{}`
@@ -620,7 +625,7 @@ only through `hail.ir.TableColumnarWriter`, `hail.ir.MatrixColumnarWriter`,
 
 ### 7.1 Implemented
 
-For tables, apart from the differences listed in section 7.2.4:
+For tables:
 
 - the directory layout, file naming and commit protocol (sections 2 and 2.1);
 - the manifest root for `"kind": "table"` (section 3), including the base64 IPC
@@ -642,19 +647,19 @@ For tables, apart from the differences listed in section 7.2.4:
 - fixtures for a keyed table, an unkeyed table, a table with no globals, and a
   table with every type that Hail's Python API can create, as required and
   nullable fields and nested in structs and arrays, with loci on a non-builtin
-  reference genome. They are generated with pyarrow alone, and pyarrow
-  conformance tests read Hail's output without Hail.
+  reference genome. They are generated from this spec with pyarrow alone, and
+  pyarrow conformance tests read Hail's output without Hail.
 
-For writing matrix tables, apart from the differences listed in section 7.2.4,
-all of the above, and:
+For writing matrix tables, all of the above, and:
 
-- the manifest root for `"kind": "matrix_table"` (section 3): `cols`, `entries`
-  with the `dense` layout, and the `col_idx` and `entry_valid` internal fields.
-  The Row ID field's name doesn't collide with an entry field's either, since
-  entry files have it too. `reference_genomes` also lists those of column and
-  entry fields;
-- entry files with the entry validity list (section 4.3), and one column block,
-  whose column file holds every column (sections 4.1.2 and 4.4);
+- the manifest root for `"kind": "matrix_table"` (section 3): `cols` with its
+  `distinctly_keyed`, `entries` with the `dense` layout, and the `col_idx` and
+  `entry_valid` internal fields. The Row ID field's name doesn't collide with an
+  entry field's either, since entry files have it too. `reference_genomes` also
+  lists those of column and entry fields;
+- the columns file table, with one column block, and the entries file table
+  (sections 4.1.2 and 4.1.3), entry files with the entry validity list (section
+  4.3), and the column file (section 4.4);
 - row groups (section 4.6.1). A row partition's row file and entry file end each
   row group together, once the larger of the two buffers 128 MiB, parquet-java's
   default target size, or before a row whose entries would exceed the leaf cap
@@ -667,7 +672,7 @@ all of the above, and:
 - a fixture for a matrix table with missing entries and present entries with
   missing fields (section 6).
 
-For reading tables, apart from the differences listed in section 7.2.4:
+For reading tables:
 
 - the manifest root, rejecting another format, version, kind or container, and
   missing or unknown fields (section 3). The table reader rejects a matrix
@@ -676,11 +681,11 @@ For reading tables, apart from the differences listed in section 7.2.4:
 - `reference_genomes`: the Python reader defines each non-builtin reference
   genome in the session, and fails on one that differs from a reference genome
   of the same name already defined (section 3.1);
-- the rows file table, rejecting fields that don't match `rows.key`, and bounds
-  whose types differ from the key fields' (section 4.1.1). The key, the
-  partitioning from the bounds, and `distinctly_keyed` are read from the
-  manifest, so the table is never re-sorted. Row partitions with no rows are
-  dropped;
+- the rows file table, rejecting one whose fields aren't exactly those section
+  4.1.1 lists for the table's key, and bounds whose types differ from the key
+  fields'. The key, the partitioning from the bounds, and `distinctly_keyed`
+  are read from the manifest, so the table is never re-sorted. Row partitions
+  with no rows are dropped;
 - row files and the globals file, checking each file's `ARROW:schema` against
   its component's `schema` (section 3). Only the column chunks of the requested
   fields are read, at any depth of nesting, except that a struct none of whose
@@ -690,24 +695,26 @@ For reading tables, apart from the differences listed in section 7.2.4:
   empty struct stored as `false` (section 5.5);
 - reading every table fixture (section 6).
 
-For reading matrix tables, apart from the differences listed in section 7.2.4,
-all of the above, and:
+For reading matrix tables, all of the above, and:
 
 - the manifest root for `"kind": "matrix_table"` (section 3), rejecting the
-  `"long"` layout and column blocks that aren't ascending, contiguous ranges
-  covering every column, and checking the internal fields against the `cols` and
+  `"long"` layout, and checking the internal fields against the `cols` and
   `entries` schemas. The matrix table reader rejects a table;
-- each row partition's entry files, from the `entry_files` field of the rows
-  file table (section 7.2.4);
+- the columns file table (section 4.1.2), rejecting column blocks that aren't in
+  order and contiguous from column 0;
+- the entries file table (section 4.1.3). The reader supports one column block
+  (section 7.2.1), so it rejects an entries file table that doesn't list exactly
+  one entry file per row partition, in order;
 - entry files (section 4.3). Each row file is zipped by position with its entry
   file, and the read fails if the two hold different numbers of rows, if a Row ID
   differs from the row file's at the same position, or if a list doesn't have one
   element per column. An entry is missing where the entry validity list is
   false, so a present entry with a missing field stays distinct from a missing
-  entry. Entry files are opened only when the entries are requested, and then
-  only the entry validity list and the requested entry fields' lists are read;
-- the column file (section 4.4), checking its row count against `cols.count`
-  (section 7.2.4).
+  entry. The entries file table and the entry files are opened only when the
+  entries are requested, and then only the entry validity list and the requested
+  entry fields' lists are read;
+- the column file (section 4.4), checking its row count against its column
+  block's `col_count`.
   The column's UID is its position in the file, which is its column index, and
   the column index field itself is never read;
 - reading the matrix table fixture (section 6).
@@ -733,10 +740,10 @@ For key-range reads of tables and matrix tables:
 
 Tables and matrix tables are read only through the private readers.
 `hl.read_table`, `hl.read_matrix_table`, `TableIR.read` and `MatrixIR.read` still
-fail on a directory that has a `manifest.json`. The readers don't report partition
-row counts to the optimizer, so counting rows iterates over the row files'
-footers. The matrix table reader supports one column block, which is all a `0.1`
-writer writes (section 4.1.2), and fails on more. It assembles each row's entries from
+fail on a directory that has a `manifest.json`. The matrix table reader supports
+one column block, which is all a `0.1` writer writes (section 4.1.2), and fails
+on more. It reads `cols.distinctly_keyed` and checks it against `cols.key`, but
+nothing in Hail uses it. It assembles each row's entries from
 the lists it reads, so it holds each requested entry field's list for a row in
 memory alongside the entries built from it.
 
@@ -757,7 +764,7 @@ has the fix yet.
 #### 7.2.2 Row groups
 
 The leaf and byte caps (section 4.6.1) apply only to entry files, and the writer
-enforces them only there. Row files and the column file end row groups only at
+enforces them only there. Row files, column files and file tables end row groups only at
 the target size, so a nested field whose values encode compactly, such as a list
 of long repeated strings under dictionary encoding, could hold more than 2^30
 values or 2^31 − 1 bytes in one leaf of a row group. Arrow readers with 32-bit
@@ -768,46 +775,3 @@ offsets couldn't read such a row group whole (section 6).
 Section 6 lists a fixture that doesn't exist yet: `binary`. Hail's Python API has
 no binary type, so the fixtures, which Hail's tests write from Python, can't
 include it.
-
-#### 7.2.4 File tables
-
-The writers and readers don't follow sections 2, 3 and 4.1 for the file tables,
-the globals file and the column file. For tables and matrix tables alike:
-
-- the rows file table is written to `partitions.parquet` at the root of
-  `<path>`, where section 2 has `rows/files-<uuid>.parquet`;
-- the JSON root points at it from a top-level `partitions` field, where section
-  3 has `rows.files`;
-- its data file field is named `row_file`, where section 4.1.1 has `file`. The
-  field's type is the same;
-- the globals file is written to `globals.parquet`, with no UUID.
-
-For matrix tables:
-
-- there is no entries file table. The rows file table has an `entry_files`
-  field, a non-null list of file references with one element per column block,
-  where section 4.1.3 has one row per row partition and column block;
-- there is no columns file table. The column file is written to `cols.parquet`
-  at the root of `<path>`, and the JSON root points at it from `cols.file`,
-  where section 3 has `cols.files`. The number of columns is in `cols.count`,
-  and the column blocks are in `entries.column_blocks`, a list of `{start, end}`
-  ranges of column indices, where section 4.1.2 has both in the columns file
-  table;
-- `cols.distinctly_keyed` is not written.
-
-The readers expect what the writers write: the top-level `partitions` field, the
-`row_file` and `entry_files` fields, `cols.file`, `cols.count` and
-`entries.column_blocks`, and no `cols.distinctly_keyed`. They take every file's
-path from the JSON root or the rows file table, so they don't depend on the
-files' names.
-
-`partitions.parquet`, `globals.parquet` and `cols.parquet` are fixed names, so
-`manifest.json` is not the only one (section 2), and a second write to the same
-`<path>` can overwrite files that a committed `manifest.json` references
-(section 2.1).
-
-The writers stamp this output with version `0.1`. A reader that follows this
-spec rejects it, because the JSON root has a `partitions` field that section 3
-doesn't list. Hail's readers reject a table or matrix table that follows this
-spec, because its JSON root has no `partitions` field. The fixtures and the
-conformance tests have the same differences as the writers.

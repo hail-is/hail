@@ -25,6 +25,8 @@ SPEC_VERSION = '0.1'
 ROW_ID = '__row_id'
 COL_IDX = '__col_idx'
 ENTRY_VALID = '__entry_valid'
+# The UUID in the name of each file that isn't a row partition's. Fixed, so the fixtures are reproducible.
+SINGLE_FILE_UUID = '00000000-0000-4000-8000-ffffffffffff'
 
 
 def with_field_ids(schema: pa.Schema) -> pa.Schema:
@@ -114,18 +116,18 @@ def write_table(
     file_schema = with_field_ids(pa.schema([pa.field(ROW_ID, pa.int64(), False), *row_schema]))
     key_type = pa.struct([row_schema.field(k) for k in key])
     bounds = [pa.field('start', key_type), pa.field('end', key_type)] if key else []
-    entry_files = [pa.field('entry_files', pa.list_(pa.field('element', FILE_REF, False)), False)] if matrix else []
-    partitions_schema = with_field_ids(
+    # Spec section 4.1.1.
+    rows_file_table_schema = with_field_ids(
         pa.schema([
             pa.field('partition_index', pa.int32(), False),
             *bounds,
             pa.field('row_count', pa.int64(), False),
-            pa.field('row_file', FILE_REF, False),
-            *entry_files,
+            pa.field('file', FILE_REF, False),
         ])
     )
 
     if matrix:
+        os.makedirs(f'{path}/cols')
         os.makedirs(f'{path}/entries')
         # Spec section 4.3: the entry validity list, then one list per entry field, whose elements
         # are nullable.
@@ -141,7 +143,8 @@ def write_table(
         )
 
     digits = len(str(len(partitions) - 1))
-    partitions_table = []
+    rows_file_table = []
+    entries_file_table = []
     distinctly_keyed = bool(key)
     for i, rows in enumerate(partitions):
         uuid = f'00000000-0000-4000-8000-{i:012}'
@@ -155,8 +158,10 @@ def write_table(
             partition['start'] = {k: rows[0][k] for k in key} if rows else None
             partition['end'] = {k: rows[-1][k] for k in key} if rows else None
         partition['row_count'] = len(rows)
-        partition['row_file'] = file_ref(row_file)
+        partition['file'] = file_ref(row_file)
+        rows_file_table.append(partition)
         if matrix:
+            # One column block, so one entry file per row partition.
             entry_file = f'entries/part-{i:0{digits}}-block-0-{uuid}.parquet'
             write_parquet(
                 f'{path}/{entry_file}',
@@ -170,42 +175,71 @@ def write_table(
                     for row_id, row_entries in zip(row_ids, matrix.entries[i])
                 ],
             )
-            partition['entry_files'] = [file_ref(entry_file)]
-        partitions_table.append(partition)
-    write_parquet(f'{path}/partitions.parquet', partitions_schema, partitions_table)
+            entries_file_table.append({'partition_index': i, 'block_index': 0, 'file': file_ref(entry_file)})
+
+    def write_single(prefix: str, schema: pa.Schema, rows: list) -> dict:
+        """Writes a file that isn't a row partition's, named `<prefix><uuid>.parquet`, and returns a
+        reference to it. `manifest.json` is the only fixed name (spec section 2)."""
+        rel_path = f'{prefix}{SINGLE_FILE_UUID}.parquet'
+        write_parquet(f'{path}/{rel_path}', schema, rows)
+        return file_ref(rel_path)
 
     global_schema = with_field_ids(global_schema)
     globals_file = None
     if len(global_schema) > 0:
-        globals_file = file_ref('globals.parquet')
-        write_parquet(f'{path}/globals.parquet', global_schema, [globals_row])
+        globals_file = write_single('globals-', global_schema, [globals_row])
 
     manifest = {
         'format': 'hail-columnar',
         'version': SPEC_VERSION,
         'kind': 'matrix_table' if matrix else 'table',
-        'rows': {'schema': encode_schema(file_schema), 'key': key, 'distinctly_keyed': distinctly_keyed},
+        'rows': {
+            'schema': encode_schema(file_schema),
+            'key': key,
+            'distinctly_keyed': distinctly_keyed,
+            'files': write_single('rows/files-', rows_file_table_schema, rows_file_table),
+        },
         'globals': {'schema': encode_schema(global_schema), 'file': globals_file},
-        'partitions': file_ref('partitions.parquet'),
         'internal_fields': {'row_id': ROW_ID},
         'reference_genomes': list(reference_genomes),
     }
     if matrix:
         col_file_schema = with_field_ids(pa.schema([pa.field(COL_IDX, pa.int32(), False), *matrix.col_schema]))
-        write_parquet(
-            f'{path}/cols.parquet', col_file_schema, [{COL_IDX: j, **col} for j, col in enumerate(matrix.cols)]
+        # The one column block holds every column (spec section 4.1.2).
+        column_file = write_single(
+            'cols/block-0-', col_file_schema, [{COL_IDX: j, **col} for j, col in enumerate(matrix.cols)]
         )
-        n_cols = len(matrix.cols)
+        cols_file_table_schema = with_field_ids(
+            pa.schema([
+                pa.field('block_index', pa.int32(), False),
+                pa.field('col_start', pa.int32(), False),
+                pa.field('col_count', pa.int32(), False),
+                pa.field('file', FILE_REF, False),
+            ])
+        )
+        # Spec section 4.1.3.
+        entries_file_table_schema = with_field_ids(
+            pa.schema([
+                pa.field('partition_index', pa.int32(), False),
+                pa.field('block_index', pa.int32(), False),
+                pa.field('file', FILE_REF, False),
+            ])
+        )
+        col_keys = [tuple(col[k] for k in matrix.col_key) for col in matrix.cols]
         manifest['cols'] = {
             'schema': encode_schema(col_file_schema),
             'key': matrix.col_key,
-            'count': n_cols,
-            'file': file_ref('cols.parquet'),
+            'distinctly_keyed': bool(matrix.col_key) and len(set(col_keys)) == len(col_keys),
+            'files': write_single(
+                'cols/files-',
+                cols_file_table_schema,
+                [{'block_index': 0, 'col_start': 0, 'col_count': len(matrix.cols), 'file': column_file}],
+            ),
         }
         manifest['entries'] = {
             'schema': encode_schema(entry_file_schema),
             'layout': 'dense',
-            'column_blocks': [{'start': 0, 'end': n_cols}],
+            'files': write_single('entries/files-', entries_file_table_schema, entries_file_table),
         }
         manifest['internal_fields'].update(col_idx=COL_IDX, entry_valid=ENTRY_VALID)
     # The manifest is written last.
