@@ -82,13 +82,28 @@ kubectl rollout undo deployment internal-gateway
 
 Kubernetes retains the previous ReplicaSet so this is instant and zero-downtime.
 
-### Renewing TLS certificates
-
-See [letsencrypt.md](letsencrypt.md). After updating the `letsencrypt-config` secret, restart
-the gateway pods to pick up the new certificate:
+This reverts only the Deployment: the image, resources and other pod template fields. The Envoy
+config lives in the `gateway-envoy-config` and `internal-gateway-envoy-config` ConfigMaps, which
+`make deploy` applies in place, and a ConfigMap keeps no history, so rolled-back pods still read the
+new config. To roll back a config change, check out the previous version, run `make deploy` again,
+then restart the gateways:
 
 ```bash
-kubectl rollout restart deployment gateway-deployment
+kubectl -n default rollout restart deployment gateway-deployment
+kubectl -n default rollout restart deployment internal-gateway
 ```
 
-This is a pod restart only — it does not change the Envoy image or any config.
+Envoy reads its config only when it starts. After `rollout undo`, the previous version renders the
+same pod template the Deployment already has, so `make deploy` restores the ConfigMap but does not
+replace the pods.
+
+### Renewing TLS certificates
+
+See [letsencrypt.md](letsencrypt.md). The gateway loads its certificate through SDS from the mounted
+`letsencrypt-config` secret, and reloads it when the secret changes, so a renewal needs no restart once
+`make -C gateway deploy` has rolled out the SDS listener. A gateway deployed before that loads the
+certificate only at startup, so after a renewal restart it:
+
+```bash
+kubectl -n default rollout restart deployment gateway-deployment
+```
