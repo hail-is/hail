@@ -1,16 +1,10 @@
 import { ReactNode } from 'react';
 import { CopyPasteToken } from './CopyPasteToken';
 import { CopyableValue } from './CopyableValue';
-
-const REACT_UI_COOKIE = 'hail_react_ui_trial';
+import { disableReactUi } from '../../shared/reactUiCookie';
 
 function csrfToken(): string {
   return document.head.querySelector('meta[name="csrf"]')?.getAttribute('value') ?? '';
-}
-
-function disableReactUi(cookieAttrs: string) {
-  document.cookie = `${REACT_UI_COOKIE}=; max-age=0; ${cookieAttrs}`;
-  location.reload();
 }
 
 function logout(authBaseUrl: string) {
