@@ -8,23 +8,13 @@ import { CLOCK_TIME, RELATIVE_TIME, TimeAxisToggle } from '../../shared/timeAxis
 import type { TimeAxisMode } from '../../shared/timeAxis';
 import { formatDuration, formatTimestamp } from '../../shared/timeUtils';
 import { ToggleSwitch } from '../../shared/ToggleSwitch';
+import { JOB_STATE_COLORS } from './jobStateColors';
 
 // An attempt's own outcome isn't recorded, only the job's. The last attempt takes the job's state;
 // any earlier one needed retrying, whatever the reason, which the tooltip gives.
 type AttemptOutcome = JobState | 'Retried';
 
-// Hex rather than Tailwind classes, since SVG fills need colors.
-export const OUTCOME_COLORS = new Map<AttemptOutcome, string>([
-  ['Success', '#22c55e'],
-  ['Running', '#0ea5e9'],
-  ['Creating', '#7dd3fc'],
-  ['Ready', '#d4d4d8'],
-  ['Pending', '#e4e4e7'],
-  ['Failed', '#ef4444'],
-  ['Error', '#f97316'],
-  ['Cancelled', '#a1a1aa'],
-  ['Retried', '#71717a'],
-]);
+export const OUTCOME_COLORS = new Map<AttemptOutcome, string>([...JOB_STATE_COLORS, ['Retried', '#71717a']]);
 
 interface Segment {
   outcome: AttemptOutcome;
