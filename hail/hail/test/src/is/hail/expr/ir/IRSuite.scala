@@ -3814,7 +3814,7 @@ class IRSuite {
         TableUnion(
           FastSeq(TableRange(100, 10), TableRange(50, 10))
         ),
-        TableExplode(read, ArraySeq("mset")),
+        TableExplode(CastMatrixToTable(mtRead, " # entries", " # cols"), ArraySeq(" # entries")),
         TableOrderBy(
           TableKeyBy(read, FastSeq()),
           FastSeq(SortField("m", Ascending), SortField("m", Descending)),
@@ -3947,14 +3947,14 @@ class IRSuite {
         range,
         vcf,
         bgen,
-        MatrixExplodeRows(read, FastSeq("row_mset")),
+        MatrixExplodeRows(vcf, FastSeq("info", "AC")),
         MatrixUnionRows(FastSeq(range1, range2)),
         MatrixDistinctByRow(range1),
         MatrixRowsHead(range1, 3),
         MatrixColsHead(range1, 3),
         MatrixRowsTail(range1, 3),
         MatrixColsTail(range1, 3),
-        MatrixExplodeCols(read, FastSeq("col_mset")),
+        MatrixExplodeCols(MatrixCollectColsByKey(read), FastSeq("col_f32")),
         CastTableToMatrix(
           CastMatrixToTable(read, " # entries", " # cols"),
           " # entries",

@@ -112,6 +112,8 @@ final class TableIROps(val tir: TableIR) extends AnyVal {
 
   def distinct: TableIR = TableDistinct(tir)
 
+  def count: IR = TableCount(tir)
+
   def collect: IR = TableCollect(tir)
 
   def collectAsDict: IR =
@@ -2426,7 +2428,7 @@ case class TableExplode(child: TableIR, path: IndexedSeq[String])
 
   lazy val typ: TableType = child.typ.copy(rowType =
     childRowType.structInsert(
-      tcoerce[TContainer](childRowType.queryTyped(path)._1).elementType,
+      tcoerce[TArray](childRowType.queryTyped(path)._1).elementType,
       path,
     )
   )

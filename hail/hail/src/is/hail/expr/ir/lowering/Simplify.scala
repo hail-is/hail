@@ -1308,11 +1308,7 @@ object Simplify {
             Some(TableCount(TableDistinct(c)))
 
           case TableExplode(c, path) =>
-            Some(
-              c.aggregate { (_, row) =>
-                ApplyAggOp(Sum())(ArrayLen(CastToArray(path.foldLeft[IR](row)(_.get(_)))).toL)
-              }
-            )
+            Some(c.aggregate((_, row) => ApplyAggOp(Sum())(row.get(path: _*).len.toL)))
 
           case TableRead(_, false, r: MatrixBGENReader) if r.params.includedVariants.isEmpty =>
             Some(I64(r.nVariants))
