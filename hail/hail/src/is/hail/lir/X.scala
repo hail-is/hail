@@ -105,6 +105,7 @@ class Classx[C](val name: String, val superName: String, var sourceFile: Option[
       val liveness = Liveness(blocks, locals, cfg)
 
       InitializeLocals(m, blocks, locals, liveness)
+      InsertInterruptPolls(m, blocks, cfg)
     }
 
     if (writeIRs) saveToFile(s"/tmp/hail/$shortName.split.lir")
