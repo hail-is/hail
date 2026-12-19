@@ -1,0 +1,43 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: letsencrypt
+spec:
+  schedule: "17 8 * * *"  # Every day at 08:17 UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # Do not retry; the next day's run is the retry. A run that is issued a certificate and
+      # then rejects it fails, and an immediate retry would request another, using up Let's
+      # Encrypt's five certificates per set of names per week twice as fast.
+      backoffLimit: 0
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels:
+            # The letsencrypt Service sends the gateway's ACME challenge requests to this pod.
+            app: letsencrypt
+        spec:
+          serviceAccountName: letsencrypt
+          tolerations:
+           - key: preemptible
+             value: "false"
+          containers:
+          - name: letsencrypt
+            image: {{ letsencrypt_image.image }}
+            securityContext:
+              # Best practice, but the certbot container runs as root, so *shrug*
+              allowPrivilegeEscalation: false
+            command:
+              - "/bin/sh"
+              - "/letsencrypt.sh"
+            env:
+              - name: "DOMAIN"
+                value: {{ domain }}
+              - name: "DOMAINS"
+                value: {{ domains }}
+            ports:
+            - containerPort: 80
+          restartPolicy: Never

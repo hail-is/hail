@@ -1,58 +1,72 @@
-#!/bin/bash
-set -ex
+#!/bin/sh
+# Makes sure the letsencrypt-config secret holds a certificate named $DOMAIN for the
+# comma-separated names in $DOMAINS that is not yet due for renewal, and requests a new one
+# when it is.
+#
+# The letsencrypt CronJob runs this every day. Nothing is kept between runs: the
+# certificate in the secret is the only state. check-cert.py decides whether it is due,
+# and certbot, when it runs, registers a new ACME account in the container's own
+# filesystem. The gateway reloads the certificate when the secret changes.
+#
+# With FORCE set, request a certificate even when the current one is not due. With DRY_RUN
+# set, always run the challenge, against the Let's Encrypt staging server, and change
+# nothing.
+set -ex -o pipefail
 
-if [ -z "${DRY_RUN+x}" ]
+CURRENT=$(mktemp -d)
+# A missing secret key leaves an empty file, which check-cert.py reports as unreadable.
+kubectl -n default get secret letsencrypt-config -o 'jsonpath={.data.fullchain\.pem}' \
+    | base64 -d > $CURRENT/fullchain.pem
+kubectl -n default get secret letsencrypt-config -o 'jsonpath={.data.privkey\.pem}' \
+    | base64 -d > $CURRENT/privkey.pem
+
+if [ -n "${DRY_RUN+x}" ]
 then
-    # if DRY_RUN is not set
-    KUBECTL_APPLY='kubectl apply -f -'
-else
-    CERTBOT_FLAGS=--test-cert
-    KUBECTL_APPLY=cat
+    # Run the challenge against the Let's Encrypt staging server. Certbot saves no
+    # certificate.
+    CERTBOT_FLAGS="$CERTBOT_FLAGS --dry-run"
+elif [ -n "${FORCE+x}" ]
+then
+    echo "FORCE is set; requesting a new certificate."
+elif python3 -I /check-cert.py $CURRENT/fullchain.pem $CURRENT/privkey.pem "$DOMAINS"
+then
+    echo "The certificate in letsencrypt-config is not due for renewal."
+    exit 0
 fi
 
-# A comment for posterity on ssl-dhparams.pem, which used to be managed by this script:
-# 1. This was a pre-generated DH parameter file that was used to speed up the
-# Diffie-Hellman key exchange. 
-# 2. Originally, it was stored in the /opt/certbot/src/certbot/certbot/ssl-dhparams.pem file
-# but it was removed in the updated certbot image we now use.
-# 3. It would be possible to regenerate it (which takes a while) by running the following command:
-# openssl dhparam -out ssl-dhparams.pem 2048
-# 4. We could then store it in the kubernetes secret as ssl-dhparams.pem and it would be
-# automatically mounted and available to the envoy gateway.
-# 5. However, envoy is not using it, so we don't need it, and therefore it was removed from
-# this script and the secret.
-# 6. If we ever need it again, we can:
-#  a. Check whether it exists in the certbot image at /opt/certbot/src/certbot/certbot/ssl-dhparams.pem
-#  b. Otherwise, regenerate it using the above command
-#  c. And then store it in the kubernetes secret as ssl-dhparams.pem
+# The gateway reaches this pod through the letsencrypt Service. Give the new endpoint time
+# to propagate before certbot asks Let's Encrypt to validate.
+sleep 20
 
-certbot certonly --standalone $CERTBOT_FLAGS --key-type ecdsa --elliptic-curve secp384r1 --cert-name $DOMAIN -n --agree-tos -m cseed@broadinstitute.org -d $DOMAINS
+certbot certonly --standalone $CERTBOT_FLAGS \
+        -n \
+        --agree-tos \
+        -m hail-team@broadinstitute.org \
+        --cert-name $DOMAIN \
+        -d $DOMAINS \
+        --key-type ecdsa \
+        --elliptic-curve secp384r1
 
-# https://github.com/certbot/certbot/blob/master/certbot-nginx/certbot_nginx/_internal/tls_configs/options-ssl-nginx.conf
-cat >/options-ssl-nginx.conf <<EOF
-ssl_session_cache shared:le_nginx_SSL:10m;
-ssl_session_timeout 1440m;
-ssl_session_tickets off;
-ssl_protocols TLSv1.2 TLSv1.3;
-ssl_prefer_server_ciphers on;
-ssl_ciphers "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384";
-EOF
+if [ -n "${DRY_RUN+x}" ]
+then
+    echo finished dry run.
+    exit 0
+fi
 
-set +x # do not leak the secrets into the stdout logs
+LIVE=/etc/letsencrypt/live/$DOMAIN
 
-cat | $KUBECTL_APPLY <<EOF
-apiVersion: v1
-kind: Secret
-metadata:
-  name: letsencrypt-config
-  namespace: default
-type: Opaque
-data:
-  fullchain.pem: $(cat /etc/letsencrypt/live/$DOMAIN/fullchain.pem | base64 | tr -d \\n)
-  privkey.pem: $(cat /etc/letsencrypt/live/$DOMAIN/privkey.pem | base64 | tr -d \\n)
-  options-ssl-nginx.conf: $(cat /options-ssl-nginx.conf | base64 | tr -d \\n)
-EOF
+# Refuse to publish a certificate the gateway should not serve. Envoy keeps the old
+# certificate when the new one does not match its key, but it would serve one that is
+# missing names or does not chain to a trusted root.
+python3 -I /check-cert.py $LIVE/fullchain.pem $LIVE/privkey.pem "$DOMAINS"
 
-set -x
+# The letsencrypt service account may only get and patch this secret, so it must already
+# exist. `make -C letsencrypt deploy` creates it.
+kubectl -n default create secret generic letsencrypt-config \
+        --from-file=fullchain.pem=$LIVE/fullchain.pem \
+        --from-file=privkey.pem=$LIVE/privkey.pem \
+        --dry-run=client \
+        -o yaml \
+    | kubectl -n default apply -f -
 
 echo finished updating cert.
