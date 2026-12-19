@@ -5,7 +5,9 @@ import is.hail.expr.ir.defs.Ref
 object Env {
   type K = Name
 
-  def empty[V]: Env[V] = new Env()
+  private[this] val empty_ = new Env[Nothing]()
+
+  def empty[V]: Env[V] = empty_.asInstanceOf[Env[V]]
 
   def apply[V](bindings: (Name, V)*): Env[V] = fromSeq(bindings)
 
@@ -13,10 +15,11 @@ object Env {
 }
 
 object BindingEnv {
-  def empty[T]: BindingEnv[T] = BindingEnv(Env.empty[T], None, None)
+  private[this] val empty_ = BindingEnv[Nothing](Env.empty, None, None)
+  private[this] val noBindings_ = empty_.createAgg.createScan
 
-  private[this] val noBindings_ : BindingEnv[Nothing] =
-    empty.createAgg.createScan
+  def empty[T]: BindingEnv[T] =
+    empty_.asInstanceOf[BindingEnv[T]]
 
   def noBindings[T]: BindingEnv[T] =
     noBindings_.asInstanceOf[BindingEnv[T]]
