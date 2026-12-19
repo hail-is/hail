@@ -2009,4 +2009,42 @@ class PruneSuite {
       case _ => false
     }
   }
+
+  @Test def testTailLoopKeepsParamTypeForRecur(implicit ctx: ExecuteContext): Unit = {
+    val ir = tailLoop(TInt32, makestruct("a" -> I32(0), "b" -> I32(0))) {
+      case (recur, Seq(x)) =>
+        x.get("a").if_(x.get("a") > I32(10))(
+          recur(FastSeq(makestruct("a" -> (x.get("a") + I32(1)), "b" -> I32(0))))
+        )
+    }
+    checkRebuild(ir, TInt32) {
+      case TailLoop(_, IndexedSeq((_, init)), _, _) => init.typ == aAndB
+      case _ => false
+    }
+  }
+
+  @Test def testNDArrayNarrowUnifyAndUpcast(implicit ctx: ExecuteContext): Unit = {
+    val eltType = TStruct("a" -> TInt32, "b" -> TInt32, "c" -> TInt32)
+    def makeND: IR = MakeNDArray(
+      MakeArray(FastSeq(makestruct("a" -> I32(1), "b" -> I32(2), "c" -> I32(3))), TArray(eltType)),
+      maketuple(I64(1)),
+      True(),
+      ErrorIDs.NO_ERROR,
+    )
+    def reshapedND: IR = NDArrayReshape(makeND, maketuple(I64(1)), ErrorIDs.NO_ERROR)
+
+    val sharedND = bindIR(makeND) { nd =>
+      makestruct("a" -> ndMap(nd)(_.get("a")), "b" -> ndMap(nd)(_.get("b")))
+    }
+    checkRebuild(sharedND, sharedND.typ) {
+      case Block(IndexedSeq(Binding(_, nd, _)), _) => nd.typ == TNDArray(aAndB, Nat(1))
+      case _ => false
+    }
+
+    val mixedIf = ndMap(If(True(), reshapedND, makeND))(_.get("a"))
+    checkRebuild(mixedIf, mixedIf.typ) {
+      case NDArrayMap(rebuiltIf: If, _, _) => rebuiltIf.typ == TNDArray(justA, Nat(1))
+      case _ => false
+    }
+  }
 }
