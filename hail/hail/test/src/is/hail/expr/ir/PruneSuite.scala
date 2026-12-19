@@ -1293,12 +1293,35 @@ class PruneSuite {
       ArraySeq(mat.typ),
     )
 
-  @Test def testMatrixAggregateMemo(implicit ctx: ExecuteContext): Unit =
-    checkMemo(
-      MatrixAggregate(mat, matrixRefBoolean(mat.typ, "global.g1")),
-      TBoolean,
-      ArraySeq(subsetMatrixTable(mat.typ, "global.g1", "NO_COL_KEY"), null),
+  def testAggregateMemo()(implicit ctx: ExecuteContext)
+    : IndexedSeq[(BaseIR, BaseType, IndexedSeq[BaseType])] = {
+    val mq = MakeStruct(FastSeq(
+      "a" -> matrixRefBoolean(mat.typ, "global.g1"),
+      "b" -> matrixRefBoolean(mat.typ, "global.g2"),
+    ))
+    val justA = TStruct("a" -> TBoolean)
+    FastSeq(
+      (
+        MatrixAggregate(mat, mq),
+        mq.typ,
+        FastSeq(subsetMatrixTable(mat.typ, "global.g1", "global.g2", "NO_COL_KEY"), mq.typ),
+      ),
+      (
+        MatrixAggregate(mat, mq),
+        justA,
+        FastSeq(subsetMatrixTable(mat.typ, "global.g1", "NO_COL_KEY"), justA),
+      ),
     )
+  }
+
+  @ParameterizedTest
+  def testAggregateMemo(
+    ir: BaseIR,
+    requestedType: BaseType,
+    expected: IndexedSeq[BaseType],
+  )(implicit ctx: ExecuteContext
+  ): Unit =
+    checkMemo(ir, requestedType, expected)
 
   def testRebuildFirstChildType()(implicit ctx: ExecuteContext)
     : IndexedSeq[(BaseIR, BaseType, BaseType)] =
@@ -1435,7 +1458,7 @@ class PruneSuite {
       },
       (
         MatrixAggregate(mr, ApplyAggOp(Collect())(matrixRefBoolean(mr.typ, "va.r2"))),
-        TBoolean,
+        TArray(TBoolean),
         subsetMatrixTable(mr.typ, "va.r2"),
       ),
       (bindIR(NA(ts))(x => x), subsetTS("b"), subsetTS("b")),
