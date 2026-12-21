@@ -222,14 +222,26 @@ steps:
     script: |
       set -ex
       cd /io/repo/ci/test/resources
-      echo "foo" >> sql/create-hello-tables.sql
+      export HAIL_TARGET_SHA=HEAD
 
-      set +e
       bash /io/repo/check-sql.sh
 
-      if [[ $? -eq 0 ]]
+      old_sha1=$(sha1sum sql/create-hello-tables.sql | cut -d " " -f1)
+      echo "foo" >> sql/create-hello-tables.sql
+      if bash /io/repo/check-sql.sh
       then
-          echo "check-sql.sh passed when it should have failed"
+          echo "check-sql.sh passed an edited migration with no previousSha1s"
+          exit 1
+      fi
+
+      sed -i "s|^        script: /io/sql/create-hello-tables.sql$|&\n        previousSha1s: ['$old_sha1']|" /io/repo/build.yaml
+      bash /io/repo/check-sql.sh
+
+      rm sql/create-hello-tables.sql
+      if bash /io/repo/check-sql.sh
+      then
+          echo "check-sql.sh passed a deleted migration"
+          exit 1
       fi
     inputs:
       - from: /repo
