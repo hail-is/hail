@@ -138,11 +138,15 @@ data:
             typed_config:
               "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
               common_tls_context:
-                tls_certificates:
-                  - certificate_chain:
-                      filename: /etc/letsencrypt/fullchain.pem
-                    private_key:
-                      filename: /etc/letsencrypt/privkey.pem
+                # Loaded through SDS, not tls_certificates, so that Envoy reloads the certificate
+                # when the letsencrypt-config Secret changes. See letsencrypt-sds.yaml below.
+                tls_certificate_sds_secret_configs:
+                  - name: letsencrypt
+                    sds_config:
+                      path_config_source:
+                        path: /etc/envoy/letsencrypt-sds.yaml
+                        watched_directory:
+                          path: /etc/envoy
                 tls_params:
                   tls_minimum_protocol_version: TLSv1_3
                   tls_maximum_protocol_version: TLSv1_3
@@ -184,3 +188,17 @@ data:
           path: /config_map/xds/cds.yaml
           watched_directory:
             path: /config_map/xds
+  # The gateway mounts the letsencrypt-config Secret at /etc/letsencrypt. The kubelet updates a
+  # Secret volume by moving a new directory into place, so watching /etc/letsencrypt makes Envoy
+  # read the certificate and key again, together, after each update.
+  letsencrypt-sds.yaml: |
+    resources:
+      - "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret
+        name: letsencrypt
+        tls_certificate:
+          certificate_chain:
+            filename: /etc/letsencrypt/fullchain.pem
+          private_key:
+            filename: /etc/letsencrypt/privkey.pem
+          watched_directory:
+            path: /etc/letsencrypt
