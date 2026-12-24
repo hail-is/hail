@@ -92,6 +92,11 @@ CI_ROOT = os.path.dirname(__file__)
 
 deploy_config = get_deploy_config()
 
+# Must match auth's, which sets the cookie, for the dashboard's "Back to classic layout" to clear it
+REACT_UI_TRIAL_COOKIE_ATTRS = (
+    f'Domain={deploy_config._domain}; Path={deploy_config._base_path or "/"}; SameSite=Lax; Secure'
+)
+
 watched_branches: List[WatchedBranch] = []
 
 routes = web.RouteTableDef()
@@ -233,6 +238,15 @@ async def watched_branch_config(app: web.Application, wb: WatchedBranch, index: 
 @web_security_headers
 @auth.authenticated_users_with_permission(SystemPermission.READ_CI)
 async def index(request: web.Request, userdata: UserData) -> web.Response:
+    if request.cookies.get('hail_react_ui_trial') == '1':
+        return await render_template(
+            'ci',
+            request,
+            userdata,
+            'dashboard.html',
+            {'use_tailwind': True, 'react_ui_cookie_attrs': REACT_UI_TRIAL_COOKIE_ATTRS},
+        )
+
     wb_configs = [await watched_branch_config(request.app, wb, i) for i, wb in enumerate(watched_branches)]
     page_context = {
         'watched_branches': wb_configs,
