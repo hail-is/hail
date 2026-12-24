@@ -17,6 +17,7 @@ import { useBatchDetails } from '../hooks/useBatchDetails';
 import { rootJobGroup } from '../hooks/useJobGroups';
 import { JobGroupTree } from './JobGroupTree';
 import { BatchTimingPanel } from './BatchTimingPanel';
+import { BatchGraphPanel } from './BatchGraphPanel';
 import type { ScanProgress } from '../../shared/useJobList';
 
 interface Props {
@@ -183,9 +184,11 @@ function JobRow({ basePath, batchId, job }: { basePath: string; batchId: string;
   );
 }
 
-type JobsTab = 'list' | 'groups' | 'timing';
+type JobsTab = 'list' | 'groups' | 'timing' | 'graph';
 
-const TABS: readonly (readonly [JobsTab, string])[] = [['list', 'Jobs'], ['groups', 'Job groups'], ['timing', 'Timing']];
+const TABS: readonly (readonly [JobsTab, string])[] = [
+  ['list', 'Jobs'], ['groups', 'Job groups'], ['timing', 'Timing'], ['graph', 'Graph'],
+];
 
 function TabBar({ tab, onChange }: { tab: JobsTab; onChange: (_t: JobsTab) => void }): JSX.Element {
   return (
@@ -287,7 +290,10 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
         ? [batchQueryKeys.jobListPrefix(batchId)]
         : t === 'timing'
           ? [batchQueryKeys.jobListBlockPrefix(batchId)]
-          : [batchQueryKeys.groupChildrenPrefix(batchId), batchQueryKeys.jobListPrefix(batchId)];
+          : t === 'graph'
+            // The group tree is built from the groupChildren cache, so that needs invalidating too.
+            ? [batchQueryKeys.jobListBlockPrefix(batchId), batchQueryKeys.groupChildrenPrefix(batchId), batchQueryKeys.groupTree(batchId)]
+            : [batchQueryKeys.groupChildrenPrefix(batchId), batchQueryKeys.jobListPrefix(batchId)];
       for (const queryKey of prefixes) void queryClient.invalidateQueries({ queryKey });
     }
     setTab(t);
@@ -471,6 +477,11 @@ export function BatchDetailsPage({ basePath, batchId }: Props): JSX.Element {
           {opened.has('timing') && (
             <div hidden={tab !== 'timing'}>
               <BatchTimingPanel api={api} basePath={basePath} batch={batch} live={tab === 'timing' && pollInterval !== false} />
+            </div>
+          )}
+          {opened.has('graph') && (
+            <div hidden={tab !== 'graph'}>
+              <BatchGraphPanel api={api} basePath={basePath} batch={batch} live={tab === 'graph' && pollInterval !== false} />
             </div>
           )}
           <div className={tab === 'list' ? 'flex flex-col' : 'hidden'}>
