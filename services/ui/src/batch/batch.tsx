@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import { BatchDetailsPage } from './components/BatchDetailsPage';
+import { QueryProvider } from '../shared/queryClient';
 
 const rootEl = document.getElementById('batch-details-root');
 if (rootEl) {
@@ -8,9 +9,11 @@ if (rootEl) {
 
   const root = createRoot(rootEl);
   root.render(
-    <BatchDetailsPage
-      basePath={basePath}
-      batchId={batchId}
-    />
+    <QueryProvider>
+      <BatchDetailsPage
+        basePath={basePath}
+        batchId={batchId}
+      />
+    </QueryProvider>
   );
 }
