@@ -202,6 +202,7 @@ def create_principal(principal, kind, key, cert, key_store, unmanaged):
 
 assert 'principals' in arg_config, arg_config
 
-principal_by_name = {p['name']: {**p, **create_key_and_cert(p)} for p in arg_config['principals']}
+principals = [p for p in arg_config['principals'] if namespace == 'default' or not p.get('unmanaged', False)]
+principal_by_name = {p['name']: {**p, **create_key_and_cert(p)} for p in principals}
 for name, p in principal_by_name.items():
     create_principal(name, p['kind'], p['key'], p['cert'], p['key_store'], p.get('unmanaged', False))
