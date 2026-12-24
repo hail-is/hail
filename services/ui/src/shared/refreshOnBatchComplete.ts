@@ -2,12 +2,18 @@ import { useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { Query, QueryClient } from '@tanstack/react-query';
 import { batchQueryKeys, TERMINAL_JOB_STATES } from './batchApi';
+import { blockEnd } from './useAllJobs';
 import type { Block } from './useAllJobs';
 
-// A block whose jobs had all finished can't have changed since.
+// A block whose jobs had all finished, and that ended below the stable range so couldn't gain more,
+// can't have changed since. The range query (start 'range') is always refreshed.
 function isFinishedBlock(query: Query): boolean {
   const data = query.state.data as Partial<Block> | undefined;
-  return typeof data?.stableBelow === 'number' && (data.jobs ?? []).every((j) => TERMINAL_JOB_STATES.includes(j.state));
+  const start = query.queryKey[query.queryKey.length - 1];
+  return typeof data?.stableBelow === 'number'
+    && typeof start === 'number'
+    && blockEnd(start) < data.stableBelow
+    && (data.jobs ?? []).every((j) => TERMINAL_JOB_STATES.includes(j.state));
 }
 
 // Job queries stop polling once their batch is complete, but each one's last poll can predate the
