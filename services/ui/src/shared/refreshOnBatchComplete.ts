@@ -11,10 +11,13 @@ function isFinishedBlock(query: Query): boolean {
 }
 
 // Job queries stop polling once their batch is complete, but each one's last poll can predate the
-// final job states, so they're fetched once more.
+// final job states, so they're fetched once more. That includes table pages that took several scan
+// windows to fill: re-running their scan once is the only way their rows catch up.
 export function refreshJobsAfterCompletion(queryClient: QueryClient, batchId: number | string): Promise<void> {
   return Promise.all([
-    queryClient.invalidateQueries({ queryKey: batchQueryKeys.jobListPrefix(batchId) }),
+    queryClient.invalidateQueries({
+      queryKey: batchQueryKeys.jobListPrefix(batchId),
+    }),
     queryClient.invalidateQueries({
       queryKey: batchQueryKeys.jobListBlockPrefix(batchId),
       predicate: (query) => !isFinishedBlock(query),
