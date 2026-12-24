@@ -1073,18 +1073,13 @@ class Emit[C](val ctx: EmitContext, val cb: EmitClassBuilder[C]) {
       case Str(x) =>
         presentPC(mb.addLiteral(cb, x, typeWithReq))
       case UUID4(_) =>
-        val pt = PCanonicalString()
-        presentPC(pt.loadCheapSCode(
-          cb,
-          pt.allocateAndStoreString(
-            cb,
-            region,
-            Code.invokeScalaObject0[String](
-              Class.forName("is.hail.expr.ir.package$"),
-              "uuid4",
-            ),
-          ),
-        ))
+        val uuidStr = cb.memoize(
+          Code.invokeScalaObject0[String](
+            Class.forName("is.hail.expr.ir.package$"),
+            "uuid4",
+          )
+        )
+        presentPC(new SJavaStringValue(uuidStr))
       case Literal(_, v) =>
         presentPC(mb.addLiteral(cb, v, typeWithReq))
       case x @ EncodedLiteral(_, _) =>
