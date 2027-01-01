@@ -61,13 +61,15 @@ def parse_rfc3339(s: str) -> datetime.datetime:
             magnitude_relative_to_micro = 10 ** (6 - n_digits)
             microsecond = int(fractional_second) * magnitude_relative_to_micro
 
-    return datetime.datetime(
+    carry = microsecond == 1_000_000
+    result = datetime.datetime(
         year=int(year),
         month=int(month),
         day=int(day),
         hour=int(hour),
         minute=int(minute),
         second=int(second),
-        microsecond=microsecond,
+        microsecond=0 if carry else microsecond,
         tzinfo=tz,
     )
+    return result + datetime.timedelta(seconds=1) if carry else result
