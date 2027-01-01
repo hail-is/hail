@@ -125,3 +125,20 @@ def test_ten_fractional_second_digits_should_round_correctly_2():
     tzinfo = datetime.timezone.utc
     expected = datetime.datetime(2022, 12, 27, 16, 48, 6, 123456, tzinfo)
     assert actual == expected
+
+
+def test_round_up_across_year_boundary():
+    actual = timex.parse_rfc3339('2026-12-31T23:59:59.9999995Z')
+    assert actual == datetime.datetime(2027, 1, 1, tzinfo=datetime.timezone.utc)
+
+
+def test_round_up_with_offset():
+    actual = timex.parse_rfc3339('2024-02-28T23:59:59.999999999-04:35')
+    tzinfo = datetime.timezone(datetime.timedelta(hours=-4, minutes=-35))
+    assert actual == datetime.datetime(2024, 2, 29, tzinfo=tzinfo)
+    assert actual.tzinfo == tzinfo
+
+
+def test_just_below_rollover():
+    actual = timex.parse_rfc3339('2026-12-31T23:59:59.999999499Z')
+    assert actual == datetime.datetime(2026, 12, 31, 23, 59, 59, 999999, datetime.timezone.utc)
